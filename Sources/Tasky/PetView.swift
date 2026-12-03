@@ -60,6 +60,7 @@ final class PetView: NSView {
         didSet {
             guard island != oldValue else { return }
             effectLayer.isHidden = island != nil
+            if (island == nil) != (oldValue == nil) { show() }   // F34: 알약 ↔ 몸 그림 바꾸기
             needsLayout = true
             needsDisplay = true
         }
@@ -67,8 +68,11 @@ final class PetView: NSView {
     /// 캐릭터가 그려지는 자리: 보통은 창 전체, 알약이면 작은 얼굴 칸
     private var iconRect: CGRect {
         guard let i = island else { return bounds }
-        if i.vertical && !i.expanded { return CGRect(x: (bounds.width - 26) / 2, y: bounds.height - 30, width: 26, height: 26) }
-        let s: CGFloat = i.expanded ? (i.vertical ? 52 : 48) : 26
+        // F34: 머리 그림을 칸 안에서 정수 배율로(흐림 방지)
+        let backing = window?.backingScaleFactor ?? 2
+        func fit(_ slot: CGFloat) -> CGFloat { character?.head.map { Sprite.headPoints(cropPx: $0.size.width, slot: slot, backing: backing) } ?? slot }
+        if i.vertical && !i.expanded { let s = fit(26); return CGRect(x: (bounds.width - s) / 2, y: bounds.height - 4 - s, width: s, height: s) }
+        let s = fit(i.expanded ? (i.vertical ? 52 : 48) : 26)
         return CGRect(x: max(4, min(8, (bounds.height - s) / 2)), y: bounds.midY - s / 2, width: s, height: s)
     }
 
@@ -154,7 +158,9 @@ final class PetView: NSView {
         bodyLayer.position = CGPoint(x: r.midX, y: r.minY)
         faceLayer.bounds = bodyLayer.bounds   // 뒤집힌 상태에서도 맞도록 frame 대신 bounds·position
         // 그림의 바닥선(아래 12%)이 창 아래에 오도록 내린다
-        faceLayer.position = CGPoint(x: r.width / 2, y: r.height / 2 - r.height * Self.floor)
+        let backing = window?.backingScaleFactor ?? 2   // F34: 화면 픽셀에 맞춰 흐림 방지
+        faceLayer.position = CGPoint(x: Sprite.snap(r.width / 2, backing: backing), y: Sprite.snap(r.height / 2 - (island == nil ? r.height * Self.floor : 0), backing: backing))
+        faceLayer.contentsScale = backing
         let e = bounds.width * 0.26
         effectLayer.frame = CGRect(x: bounds.width * 0.7, y: bounds.height * 0.72, width: e, height: e)
         CATransaction.commit()
@@ -312,6 +318,9 @@ final class PetView: NSView {
     private var transient: Situation?
     private var transientWork: DispatchWorkItem?
     private var blinkTimer: Timer?
+    /// F34 시선 타이머와 지금 보는 쪽(-1 왼쪽 · 0 가운데 · 1 오른쪽)
+    private var lookTimer: Timer?
+    private var looking = 0
     private var walkTimer: Timer?
 
     // MARK: 클릭과 끌기
@@ -468,7 +477,7 @@ extension PetView {
     private func setFace(_ pose: Pose) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        faceLayer.contents = character?.image(pose)
+        faceLayer.contents = island != nil ? character?.head : character?.image(pose)   // F34: 알약에서는 머리 그림
         CATransaction.commit()
     }
 
@@ -494,6 +503,23 @@ extension PetView {
             }
         }
         scheduleBlink()
+        scheduleLook()
+    }
+
+    /// F34 시선: 쉬는 동안 커서가 몸 옆으로 멀리 가면 그쪽을 보는 그림(그림이 있을 때만)
+    private func scheduleLook() {
+        lookTimer?.invalidate()
+        lookTimer = nil
+        looking = 0
+        guard transient == nil, base == .idle, island == nil,
+              character?.files[.lookleft] != nil || character?.files[.lookright] != nil else { return }
+        lookTimer = Ticker.every("커서 쪽 보기", 0.25) { [weak self] _ in
+            guard let self, let w = self.window, self.transient == nil, self.base == .idle else { return }
+            let l = Sprite.look(cursorX: NSEvent.mouseLocation.x, body: w.frame)
+            guard l != self.looking else { return }
+            self.looking = l
+            self.setFace(l < 0 ? .lookleft : l > 0 ? .lookright : .idle)
+        }
     }
 
     /// 대기 중 3~8초마다 0.15초 눈 감기
@@ -505,7 +531,7 @@ extension PetView {
             self.setFace(.blink)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 guard let self, self.transient == nil, self.base == .idle else { return }
-                self.setFace(.idle)
+                self.setFace(self.looking < 0 ? .lookleft : self.looking > 0 ? .lookright : .idle)
                 self.scheduleBlink()
             }
         }
@@ -515,6 +541,18 @@ extension PetView {
     private func animate(_ m: Motion) {
         bodyLayer.removeAllAnimations()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // F34: 픽셀 그림은 그림 픽셀 단위로 옮기기만 한다(늘이기·회전은 픽셀이 뭉개짐)
+        if island == nil, character != nil {
+            for a in Sprite.anims(m, p: faceLayer.bounds.height / Sprite.art) {
+                let k = CAKeyframeAnimation(keyPath: a.path)
+                k.values = a.values
+                k.duration = a.duration
+                if a.discrete { k.calculationMode = .discrete } else { k.timingFunction = CAMediaTimingFunction(name: .easeOut) }
+                if a.forever { k.repeatCount = .infinity }
+                bodyLayer.add(k, forKey: a.path)
+            }
+            return
+        }
         let h = bounds.height
         func kf(_ path: String, _ values: [CGFloat], _ duration: Double, times: [NSNumber]? = nil,
                 forever: Bool = false, reverse: Bool = false) {

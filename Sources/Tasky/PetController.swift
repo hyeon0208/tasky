@@ -5,13 +5,20 @@ import Quartz
 /// 펫 한 마리의 위치·빼꼼 상태, 링, 폴더 서랍, 드롭 변환을 관리한다. 펫마다 하나씩 만든다.
 final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     let id: String
-    /// 크기 배율 (설정: 작게 0.8 · 보통 1 · 크게 1.3)
-    private var scale: CGFloat {
-        get { (UserDefaults.standard.object(forKey: key("scale")) as? Double).map { CGFloat($0) } ?? 1 }
-        set { UserDefaults.standard.set(Double(newValue), forKey: key("scale")); place(animated: false) }
+    /// F34 크기 단계(작게·보통·크게). 픽셀이 흐려지지 않게 그림 1픽셀 = 화면 픽셀 정수 개로만 키운다.
+    /// 옛 크기 배율(scale)이 있으면 가장 가까운 단계로 옮긴다.
+    private var sizeStep: Int {
+        get {
+            if let s = UserDefaults.standard.object(forKey: key("sizeStep")) as? Int { return s }
+            return (UserDefaults.standard.object(forKey: key("scale")) as? Double).map(Sprite.step(legacyScale:)) ?? Sprite.defaultStep
+        }
+        set { UserDefaults.standard.set(newValue, forKey: key("sizeStep")); place(animated: false) }
     }
-    /// 캐릭터는 정사각 창, 콩깍지는 120×84
-    private var petSize: CGSize { CGSize(width: 120 * scale, height: (petView.isSquare ? 120 : 84) * scale) }
+    /// 캐릭터는 정사각 창
+    private var petSize: CGSize {
+        let side = Sprite.points(step: sizeStep, backing: screen.backingScaleFactor)
+        return CGSize(width: side, height: side)
+    }
     /// 콩깍지 몸 색. 펫 순서에 따라 민트·살구·라일락·크림(예전에 고른 색이 있으면 그 색). 색 고르기는 F11에서 숨김.
     private var bodyColor: NSColor {
         guard let c = UserDefaults.standard.array(forKey: key("rgb")) as? [Double], c.count == 3 else {
@@ -19,9 +26,14 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
         return NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 1)
     }
-    /// F34: 번들 픽셀 캐릭터. 2단계에서는 곰 한 장만(스프라이트는 3단계)
+    /// F34: 번들 픽셀 캐릭터(1차: 곰·구름). 펫마다 따로 고른다
+    static let characters = [("bear", "곰"), ("cloud", "구름")]
+    private var characterName: String {
+        get { UserDefaults.standard.string(forKey: key("pixelCharacter")).flatMap { n in Self.characters.first { $0.0 == n }?.0 } ?? "bear" }
+        set { UserDefaults.standard.set(newValue, forKey: key("pixelCharacter")); applyCharacter(); place(animated: false) }
+    }
     private func applyCharacter() {
-        petView.character = Character(bundled: "bear")
+        petView.character = Character(bundled: characterName)
     }
     /// 다른 펫들(펫끼리 반응용)
     var neighbors: () -> [PetController] = { [] }
@@ -124,7 +136,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     private func place(animated: Bool, out: CGFloat = 0) {
-        let f: CGRect
+        var f: CGRect
         if dock.isDocked {   // F20: 붙으면 펫 창이 알약이 된다. 호버(out)·새 알림이면 펼침
             let expanded = out > 0 || alertOpen
             petView.island = islandContent(expanded: expanded)
@@ -135,6 +147,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             f = Geometry.frame(size: petSize, origin: origin, dock: dock, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
         }
         petView.mirrored = dock.mirrored
+        f = pet.backingAlignedRect(f, options: .alignAllEdgesNearest)   // F34: 화면 픽셀에 맞춰 흐림 방지
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup {
                 $0.duration = dock.isDocked ? 0.2 : 0.22
@@ -572,20 +585,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             return p
         }
         func check(_ on: Bool, _ toggle: @escaping (Bool) -> Void) -> NSView { SettingsTabs.toggle(on, toggle) }
-        // 크기: 가로로 누운 볼륨 노브처럼 끌어서 조절
-        let sizeSlider = NSSlider(value: Double(scale), minValue: 0.6, maxValue: 1.8, target: nil, action: nil)
-        sizeSlider.isContinuous = true
-        sizeSlider.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        let sizeHandler = ClosureButton("") {}
-        sizeHandler.handler = { [weak self, weak sizeSlider] in if let v = sizeSlider?.doubleValue { self?.scale = CGFloat(v) } }
-        sizeSlider.target = sizeHandler
-        sizeSlider.action = #selector(ClosureButton.performClick(_:))
-        settingsKeepAlive = [sizeHandler]
-        let small = NSImageView(image: NSImage(systemSymbolName: "leaf", accessibilityDescription: "작게")!)
-        let large = NSImageView(image: NSImage(systemSymbolName: "leaf.fill", accessibilityDescription: "크게")!)
-        large.symbolConfiguration = .init(pointSize: 17, weight: .regular)
-        let sizeRow = NSStackView(views: [small, sizeSlider, large])
-        sizeRow.spacing = 6
+        // F34: 크기는 세 단계(픽셀 그림을 정수 배율로만 키움)
+        settingsKeepAlive = []
+        let sizeRow = popup(["작게", "보통", "크게"], selected: sizeStep - 1) { [weak self] in self?.sizeStep = $0 + 1 }
 
         func hint(_ text: String) -> NSTextField {
             let t = NSTextField(labelWithString: text)
@@ -762,6 +764,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("초까지 보기"), check(ClockMode.showSeconds) { ClockMode.showSeconds = $0 }],
             ])])),
             SettingsTab(id: "pet", title: "펫", symbol: "pawprint", content: SettingsTabs.grid([("이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", [
+                [label("캐릭터"), popup(Self.characters.map(\.1), selected: Self.characters.firstIndex { $0.0 == characterName } ?? 0) { [weak self] in
+                    self?.characterName = Self.characters[$0].0 }],
                 [label("크기"), sizeRow],
             ])])),
             SettingsTab(id: "keyboard", title: "키보드", symbol: "keyboard", content: SettingsTabs.grid([

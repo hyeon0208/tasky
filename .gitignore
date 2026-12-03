@@ -12,3 +12,6 @@ intent/F11-캐릭터-인터랙션/reference/
 
 # 앱 번들(scripts/make-app.sh)
 dist/
+
+# MCP 설정(API 키 포함)
+.mcp.json

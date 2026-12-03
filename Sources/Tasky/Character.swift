@@ -5,6 +5,8 @@ import AppKit
 /// 표정 그림 이름. 파일은 영어(`idle.png`) 또는 한국어(`기본.png`) 이름으로 둔다.
 enum Pose: String, CaseIterable {
     case idle, blink, sleep, happy, surprised, sad, handup, mouthopen, squish, dangle, walk1, walk2, bowl, grumpy, jump
+    /// F34: 커서 쪽 보기(시선), Dock 빼꼼, 메모 들기(정보 보기)
+    case lookleft, lookright, peek, note
 
     var korean: String {
         switch self {
@@ -23,6 +25,10 @@ enum Pose: String, CaseIterable {
         case .bowl: "명상"
         case .grumpy: "화남"
         case .jump: "점프"
+        case .lookleft: "왼쪽보기"
+        case .lookright: "오른쪽보기"
+        case .peek: "빼꼼"
+        case .note: "메모"
         }
     }
 
@@ -32,6 +38,7 @@ enum Pose: String, CaseIterable {
         switch self {
         case .idle: return idleChain
         case .jump: return [.jump, .happy, .idle]
+        case .lookleft, .lookright, .peek, .note: return [self, .idle]
         case .walk2: return [.walk2, .walk1] + idleChain
         case .bowl: return [.bowl, .sleep] + idleChain
         case .grumpy: return [.grumpy, .sad] + idleChain
@@ -115,6 +122,15 @@ final class Character {
         // 비트맵 y는 위가 0
         return CGRect(x: CGFloat(minX) / CGFloat(w), y: 1 - CGFloat(maxY + step) / CGFloat(h),
                       width: CGFloat(maxX - minX + step) / CGFloat(w), height: CGFloat(maxY - minY + step) / CGFloat(h))
+    }()
+
+    /// F34 알약 바용 머리 그림: `<이름>-head.png`가 있으면 그것, 없으면 기본 그림에서 몸 위쪽 정사각형을 잘라 쓴다.
+    /// 자른 크기는 짝수 픽셀이라 알약 칸(pt)에 정수 배율로 맞출 수 있다.
+    lazy var head: NSImage? = {
+        if let img = NSImage(contentsOf: folder.appendingPathComponent(name + "-head.png")) { return img }
+        guard let cg = image(.idle)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let r = Sprite.headCrop(body: bodyRect, size: cg.width)
+        return cg.cropping(to: r).map { NSImage(cgImage: $0, size: NSSize(width: r.width, height: r.height)) }
     }()
 
     func image(_ pose: Pose) -> NSImage? {

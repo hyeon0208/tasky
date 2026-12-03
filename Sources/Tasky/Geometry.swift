@@ -860,6 +860,37 @@ enum SelfTest {
             check(Geometry.islandSize(dock: .top, expanded: false, chips: 200).width > Geometry.islandSize(dock: .top, expanded: false).width, "알약: 칩만큼 길어짐")
         }
 
+        // F34 픽셀 캐릭터: 정수 배율·옛 크기 옮기기·움직임은 그림 픽셀 단위·시선
+        do {
+            check(Sprite.points(step: 1, backing: 2) == 48 && Sprite.points(step: 2, backing: 2) == 96 && Sprite.points(step: 3, backing: 2) == 144, "레티나 48·96·144pt")
+            for b: CGFloat in [1, 2, 3] { for st in Sprite.steps {
+                let dev = Sprite.points(step: st, backing: b) * b
+                check(dev.truncatingRemainder(dividingBy: Sprite.art) == 0 && dev >= Sprite.art, "배율 \(b)x 단계 \(st): 화면 픽셀이 그림의 정수 배 \(dev)")
+            } }
+            check(Sprite.points(step: 9, backing: 2) == 144 && Sprite.points(step: 0, backing: 2) == 48, "단계는 1~3으로 묶음")
+            check(Sprite.step(legacyScale: 0.8) == 2 && Sprite.step(legacyScale: 1) == 2 && Sprite.step(legacyScale: 1.3) == 3 && Sprite.step(legacyScale: 0.4) == 1, "옛 크기 0.8·1 → 보통, 1.3 → 크게")
+            let p: CGFloat = 1.5
+            for m in [Motion.none, .breathe, .breatheSlow, .breatheRest, .hop, .jumpTwice, .sway, .squish, .pendulum, .shake, .chew, .stretch, .wave, .walk, .turn] {
+                for a in Sprite.anims(m, p: p) {
+                    check(a.path.hasPrefix("transform.translation"), "\(m): 늘이기·회전 없음")
+                    check(a.values.allSatisfy { ($0 / p).rounded() == $0 / p }, "\(m): 그림 픽셀 단위로만 이동")
+                }
+            }
+            let body = CGRect(x: 100, y: 0, width: 100, height: 100)
+            check(Sprite.look(cursorX: 150, body: body) == 0 && Sprite.look(cursorX: 210, body: body) == 0, "몸 근처는 가운데")
+            check(Sprite.look(cursorX: 60, body: body) == -1 && Sprite.look(cursorX: 300, body: body) == 1, "멀면 그쪽")
+            check(Sprite.snap(10.3, backing: 2) == 10.5 && Sprite.snap(10.2, backing: 1) == 10, "화면 픽셀에 맞춤")
+            check(Character(bundled: "bear").resolve(.idle) == .idle, "번들 곰 그림 있음")
+            for name in ["bear", "cloud"] {
+                let c = Character(bundled: name)
+                check([Pose.idle, .blink, .lookleft, .lookright, .walk1, .walk2, .peek, .note, .jump, .happy, .sleep].allSatisfy { c.files[$0] != nil }, "\(name): 필요한 그림 다 있음")
+                let w = c.head?.size.width ?? 0
+                check(w >= 8 && w.truncatingRemainder(dividingBy: 2) == 0, "\(name): 알약 머리 그림 짝수 px \(w)")
+            }
+            check(Sprite.headCrop(body: CGRect(x: 0.2, y: 0, width: 0.6, height: 0.9), size: 96) == CGRect(x: 20, y: 10, width: 56, height: 56), "머리: 몸 위쪽 정사각형 \(Sprite.headCrop(body: CGRect(x: 0.2, y: 0, width: 0.6, height: 0.9), size: 96))")
+            check(Sprite.headCrop(body: CGRect(x: 0, y: 0, width: 1, height: 1), size: 96).width == 96, "머리: 그림 밖으로 안 나감")
+            check(Sprite.headPoints(cropPx: 48, slot: 26, backing: 2) == 24 && Sprite.headPoints(cropPx: 48, slot: 52, backing: 2) == 48 && Sprite.headPoints(cropPx: 48, slot: 26, backing: 1) == 26 && Sprite.headPoints(cropPx: 20, slot: 26, backing: 1) == 20, "알약 머리: 칸 안 정수 배율")
+        }
         print(failures == 0 ? "selftest ok" : "selftest: \(failures) failed")
         return failures == 0 ? 0 : 1
     }

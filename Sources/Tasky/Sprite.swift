@@ -1,0 +1,88 @@
+import AppKit
+
+// F34 3단계: 픽셀 캐릭터를 흐리지 않게 그리는 계산(순수 계산, 자체 검사 대상).
+// 원칙: 그림 1픽셀 = 화면 픽셀 정수 개. 크기·위치·움직임 모두 그림 픽셀 단위로만 바꾼다(크기 늘이기·회전 없음).
+
+enum Sprite {
+    /// PixelLab 그림 한 변(px)
+    static let art: CGFloat = 96
+    /// 크기 단계: 작게 · 보통 · 크게 (레티나에서 48·96·144pt)
+    static let steps = 1...3
+    static let defaultStep = 2
+    private static let targets: [CGFloat] = [48, 96, 144]
+
+    /// 그림 1픽셀이 화면 픽셀 몇 개인지(1 이상 정수)
+    static func multiplier(step: Int, backing: CGFloat) -> Int {
+        let t = targets[min(max(step, steps.lowerBound), steps.upperBound) - 1]
+        return max(1, Int((t * backing / art).rounded()))
+    }
+
+    /// 창 한 변(pt)
+    static func points(step: Int, backing: CGFloat) -> CGFloat {
+        art * CGFloat(multiplier(step: step, backing: backing)) / backing
+    }
+
+    /// 옛 크기 배율(0.6~1.8, 120pt 기준)에서 가장 가까운 단계. 같은 거리면 작은 쪽.
+    static func step(legacyScale s: Double) -> Int {
+        let pt = 120 * CGFloat(s)
+        return steps.min { abs(targets[$0 - 1] - pt) < abs(targets[$1 - 1] - pt) || (abs(targets[$0 - 1] - pt) == abs(targets[$1 - 1] - pt) && $0 < $1) }!
+    }
+
+    /// 화면 픽셀에 맞춘 값
+    static func snap(_ v: CGFloat, backing: CGFloat) -> CGFloat { (v * backing).rounded() / backing }
+
+    /// 레이어 움직임 하나. discrete면 값 사이를 이어 그리지 않고 뚝뚝 바뀐다(픽셀 그림답게).
+    struct Anim: Equatable {
+        var path: String
+        var values: [CGFloat]
+        var duration: Double
+        var discrete = true
+        var forever = false
+    }
+
+    /// 움직임 → 그림 픽셀 단위 이동만. `p`는 그림 1픽셀의 pt 크기.
+    static func anims(_ m: Motion, p: CGFloat) -> [Anim] {
+        let y = "transform.translation.y", x = "transform.translation.x"
+        switch m {
+        case .none, .turn: return []
+        case .breathe: return [Anim(path: y, values: [0, p], duration: 2.4, forever: true)]
+        case .breatheSlow: return [Anim(path: y, values: [0, p], duration: 3.2, forever: true)]
+        case .breatheRest: return [Anim(path: y, values: [0, p], duration: 5, forever: true)]
+        case .hop: return [Anim(path: y, values: [0, 6 * p, 0], duration: 0.35, discrete: false)]
+        case .jumpTwice: return [Anim(path: y, values: [0, 10 * p, 0, 5 * p, 0], duration: 0.8, discrete: false)]
+        case .sway, .wave: return [Anim(path: x, values: [0, p, 0, -p, 0], duration: 1.2)]
+        case .pendulum: return [Anim(path: x, values: [-p, p], duration: 1.2, forever: true)]
+        case .shake: return [Anim(path: x, values: [0, -2 * p, 2 * p, -2 * p, 2 * p, -p, p, 0], duration: 0.5)]
+        case .squish: return [Anim(path: y, values: [0, -2 * p, 0], duration: 0.4)]
+        case .chew: return [Anim(path: y, values: [0, -p], duration: 0.56, forever: true)]
+        case .stretch: return [Anim(path: y, values: [0, p], duration: 1, forever: true)]
+        case .walk: return [Anim(path: y, values: [0, p], duration: 0.3, forever: true)]
+        }
+    }
+
+    /// 머리 자르기: 몸 위쪽 정사각형(비트맵 좌표, 위가 0). 한 변은 몸 너비, 짝수 픽셀, 그림 안.
+    static func headCrop(body: CGRect, size: Int) -> CGRect {
+        let n = CGFloat(size)
+        var side = (body.width * n / 2).rounded(.down) * 2
+        side = min(max(side, 8), n)
+        let x = min(max(((body.midX * n) - side / 2).rounded(), 0), n - side)
+        let top = min(max(((1 - body.maxY) * n).rounded(), 0), n - side)
+        return CGRect(x: x, y: top, width: side, height: side)
+    }
+
+    /// 알약 칸에 넣을 머리 크기(pt): 칸 안에 들어가는 가장 큰 정수 배율. 한 배도 안 들어가면 칸 크기.
+    static func headPoints(cropPx: CGFloat, slot: CGFloat, backing: CGFloat) -> CGFloat {
+        let k = (slot * backing / cropPx).rounded(.down)
+        return k >= 1 ? cropPx * k / backing : slot
+    }
+
+    /// 커서가 몸 가로 범위 밖으로 이만큼(몸 너비 배) 나가면 그쪽을 본다
+    static let lookMargin: CGFloat = 0.25
+    /// 시선: -1 왼쪽, 0 가운데, 1 오른쪽
+    static func look(cursorX: CGFloat, body: CGRect) -> Int {
+        let m = body.width * lookMargin
+        if cursorX < body.minX - m { return -1 }
+        if cursorX > body.maxX + m { return 1 }
+        return 0
+    }
+}
