@@ -14,18 +14,8 @@ if CommandLine.arguments.contains("--permissions") {
     print(text); exit(0)
 }
 
-// Claude Code·Codex 훅이 실행: Tasky --hook claude|codex
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hook" { exit(HookClient.run(tool: CommandLine.arguments[2])) }
-
-// 명령줄에서 연결·끊기: Tasky --connect|--disconnect claude|codex
-if CommandLine.arguments.count == 3, ["--connect", "--disconnect"].contains(CommandLine.arguments[1]),
-   let tool = HookInstaller.Tool(rawValue: CommandLine.arguments[2]) {
-    do {
-        try HookInstaller.set(tool, installed: CommandLine.arguments[1] == "--connect")
-        print("\(tool.title): \(HookInstaller.isInstalled(tool) ? "연결됨" : "연결 끊김") (\(tool.file.path))")
-        exit(0)
-    } catch { print("ERROR:", error.localizedDescription); exit(1) }
-}
+// F34: AI 작업 알림을 지웠다. 지우지 못한 옛 훅이 남아도 도구가 깨지지 않게 아무것도 안 하고 끝낸다.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hook" { exit(0) }
 
 // 변환 확인용: Tasky --convert <작업 이름> <파일...>
 if CommandLine.arguments.count > 3, CommandLine.arguments[1] == "--convert" {
@@ -35,20 +25,10 @@ if CommandLine.arguments.count > 3, CommandLine.arguments[1] == "--convert" {
     exit(0)
 }
 
-// 3D 곰 모습 확인: Tasky --render-bear <폴더>
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--render-bear" {
-    Pet3DView.renderSamples(to: URL(fileURLWithPath: CommandLine.arguments[2]))
-    exit(0)
-}
-
-RenameMigration.run()   // 옛 이름(Kongpod) 설정·폴더·훅을 처음 한 번 옮긴다
-// .app으로 실행할 때만: 훅·로그인 항목이 다른 실행 파일을 가리키면 이 앱으로 고친다(디버그 빌드와 번갈아 바뀌지 않게)
-if Bundle.main.bundlePath.hasSuffix(".app") {
-    for tool in [HookInstaller.Tool.claude, .codex] where HookInstaller.pointsElsewhere(tool) {
-        try? HookInstaller.set(tool, installed: true)
-    }
-    if LoginItem.isOn { LoginItem.set(true) }
-}
+RenameMigration.run()   // 옛 이름(Kongpod) 설정·폴더를 처음 한 번 옮긴다
+HookCleanup.run()       // F34: ~/.claude·~/.codex에 남은 Tasky 훅만 뺀다(백업 후)
+// .app으로 실행할 때만: 로그인 항목이 다른 실행 파일을 가리키면 이 앱으로 고친다(디버그 빌드와 번갈아 바뀌지 않게)
+if Bundle.main.bundlePath.hasSuffix(".app"), LoginItem.isOn { LoginItem.set(true) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)   // Dock 아이콘 없이 메뉴 막대에만
 let controller = App()

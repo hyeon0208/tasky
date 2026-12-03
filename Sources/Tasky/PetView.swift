@@ -40,17 +40,8 @@ protocol PetViewDelegate: AnyObject {
 /// 2D 깍지. 그리기만 맡고, 상태 판단은 AppController가 한다(나중에 3D로 바꿀 때 이 파일만 교체).
 final class PetView: NSView {
     weak var delegate: PetViewDelegate?
-    /// F18: 3D 곰을 쓰면 그 위에 그리고, 상황·기울기를 넘긴다(마우스·상황 판단은 그대로 여기서)
-    var bear: Pet3DView? {
-        didSet {
-            oldValue?.removeFromSuperview()
-            if let bear { bear.frame = iconRect; addSubview(bear) }   // 크기는 layout()에서(자동 늘이기는 알약으로 줄 때 0 크기가 됨)
-            effectLayer.zPosition = 10   // 효과(음표·Zz)가 3D 곰 위에 보이게
-            show()
-        }
-    }
     /// 정사각 창(캐릭터 그림·3D)인지, 120×84 콩깍지인지
-    var isSquare: Bool { bear != nil || character?.resolve(.idle) != nil }
+    var isSquare: Bool { character?.resolve(.idle) != nil }
     var mirrored = false { didSet { needsDisplay = true } }
 
     /// F20 빼꼼 아일랜드: 붙었을 때 펫 창이 되는 알약의 내용. nil이면 보통 펫.
@@ -68,7 +59,6 @@ final class PetView: NSView {
     var island: Island? {
         didSet {
             guard island != oldValue else { return }
-            bear?.compact = island != nil
             effectLayer.isHidden = island != nil
             needsLayout = true
             needsDisplay = true
@@ -85,7 +75,6 @@ final class PetView: NSView {
 
     /// 내 차례 구슬 쪽으로 몸을 살짝 기울인다(-1 왼쪽 … 1 오른쪽, 0 똑바로). 동작 줄이기면 기울이지 않는다.
     func lean(_ toward: CGFloat) {
-        bear?.lean = Double(toward)
         let angle = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : -toward * 6 * .pi / 180
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.3)
@@ -144,6 +133,7 @@ final class PetView: NSView {
         registerForDraggedTypes([.fileURL])
         bodyLayer.anchorPoint = CGPoint(x: 0.5, y: 0)   // 창 아래(발바닥)를 축으로 눌리고 뛴다
         faceLayer.contentsGravity = .resizeAspect
+        faceLayer.magnificationFilter = .nearest   // F34: 픽셀 그림을 흐리지 않게
         effectLayer.contentsGravity = .resizeAspect
         bodyLayer.addSublayer(faceLayer)
         layer?.addSublayer(bodyLayer)
@@ -160,7 +150,6 @@ final class PetView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let r = iconRect
-        bear?.frame = r
         bodyLayer.bounds = CGRect(origin: .zero, size: r.size)
         bodyLayer.position = CGPoint(x: r.midX, y: r.minY)
         faceLayer.bounds = bodyLayer.bounds   // 뒤집힌 상태에서도 맞도록 frame 대신 bounds·position
@@ -427,7 +416,7 @@ extension PetView {
     /// 상황에 맞는 표정·움직임·효과. 캐릭터 그림이 없으면 지금의 콩깍지 반응을 한다.
     func react(_ s: Situation) {
         let r = Reaction.of(s)
-        guard bear != nil || character?.resolve(r.pose) != nil else {
+        guard character?.resolve(r.pose) != nil else {
             switch s {
             case .briefing: waveHand()
             case .pet, .converted, .jobDone, .jobWaiting, .jobFailed: wiggle()
@@ -454,14 +443,13 @@ extension PetView {
     /// 창 안에서 몸이 차지하는 부분(0...1). 캐릭터는 그림을 바닥선만큼 내려 그린 만큼 옮긴다.
     var bodyUnit: CGRect {
         if island != nil { return CGRect(x: 0, y: 0, width: 1, height: 1) }   // 알약 전체가 몸
-        if bear != nil { return Pet3DView.bodyUnit }
         guard let character, character.resolve(.idle) != nil else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
         let b = character.bodyRect.offsetBy(dx: 0, dy: -Self.floor)
         return b.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     /// 지금 캐릭터 그림을 보여 주고 있는지(아니면 콩깍지)
-    var showsCharacter: Bool { bear != nil || faceLayer.contents != nil }
+    var showsCharacter: Bool { faceLayer.contents != nil }
 
     /// 표정은 그대로 두고 효과만 잠깐(싱잉볼을 칠 때 음표)
     func flash(_ effect: Effect) {
@@ -486,14 +474,6 @@ extension PetView {
 
     private func show() {
         let s = transient ?? base
-        if let bear {
-            bear.situation = s
-            bear.facingRight = walkingRight
-            faceLayer.contents = nil
-            setEffect(Reaction.of(s).effect?.image)
-            needsDisplay = true
-            return
-        }
         let r = Reaction.of(s)
         setFace(r.pose)
         CATransaction.begin()

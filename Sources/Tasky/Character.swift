@@ -63,12 +63,23 @@ final class Character {
     let files: [Pose: URL]
     private var cache: [Pose: NSImage] = [:]
 
-    init(folder: URL) {
-        self.folder = folder
-        name = folder.lastPathComponent
+    convenience init(folder: URL) {
         let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        let byName = Dictionary(urls.filter { $0.pathExtension.lowercased() == "png" }
-            .map { ($0.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping, $0) }) { a, _ in a }
+        self.init(name: folder.lastPathComponent, folder: folder, urls: urls, prefix: "")
+    }
+
+    /// F34: 앱에 넣은 픽셀 캐릭터. 리소스 묶음의 `<이름>-<표정>.png`
+    convenience init(bundled name: String) {
+        let dir = Resources.bundle?.resourceURL ?? URL(fileURLWithPath: "/nonexistent")
+        let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        self.init(name: name, folder: dir, urls: urls, prefix: name + "-")
+    }
+
+    private init(name: String, folder: URL, urls: [URL], prefix: String) {
+        self.folder = folder
+        self.name = name
+        let byName = Dictionary(urls.filter { $0.pathExtension.lowercased() == "png" && $0.lastPathComponent.hasPrefix(prefix) }
+            .map { (String($0.deletingPathExtension().lastPathComponent.dropFirst(prefix.count)).precomposedStringWithCanonicalMapping, $0) }) { a, _ in a }
         var files: [Pose: URL] = [:]
         for pose in Pose.allCases {
             if let u = byName[pose.rawValue] ?? byName[pose.korean.precomposedStringWithCanonicalMapping] { files[pose] = u }

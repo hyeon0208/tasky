@@ -232,72 +232,35 @@ enum SelfTest {
         check(Set(Geometry.slotCenters(count: 9, dock: .free, center: .zero).map { Int(hypot($0.x, $0.y).rounded()) }).count == 2, "7개 넘으면 두 겹")
         check(Geometry.slotCenters(count: 6, dock: .free, center: CGPoint(x: 500, y: 500), roomAbove: false).allSatisfy { $0.y < 500 + 20 }, "위 공간 없으면 아래로")
 
-        // 작업 알림: 상태 전환
-        let store = AgentStore()
-        var announced: [AgentSession.State] = []
-        store.onChange = { if let s = $0 { announced.append(s.state) } }
-        func ev(_ name: String, _ extra: [String: Any] = [:]) -> [String: Any] {
-            ["session_id": "s1", "hook_event_name": name, "cwd": "/tmp/my-app", "tasky_tool": "claude"].merging(extra) { $1 }
-        }
-        store.apply(ev("UserPromptSubmit"))
-        store.apply(ev("Notification", ["notification_type": "idle_prompt"]))
-        check(store.sessions["claude:s1"]?.state == .working, "idle_prompt는 무시")
-        store.apply(ev("Notification", ["notification_type": "permission_prompt"]))
-        store.apply(ev("PostToolUse"))
-        store.apply(ev("Stop", ["last_assistant_message": "1\n2\n3\n4"]))
-        check(announced == [.working, .waiting, .working, .done], "상태 전환 \(announced)")
-        check(store.sessions["claude:s1"]?.summary == "1\n2\n3", "요약은 3줄")
-        check(store.unseenDone == 1 && store.sessions["claude:s1"]?.name == "my-app · Claude", "끝난 작업 1, 이름")
-        store.apply(ev("SessionEnd"))
-        check(store.sessions.isEmpty, "세션 종료")
-
-        // 훅 → 소켓 → 앱 (TASKY_HOME 임시 폴더에서)
-        if ProcessInfo.processInfo.environment["TASKY_HOME"] != nil {
-            // 이름 바꾸기: 옛 Kongpod 실행 파일을 가리키는 훅을 찾아 새 것으로 갈아 끼운다
-            let file = HookInstaller.Tool.claude.file
+        // F34: 옛 Tasky 훅만 빼고 다른 훅은 그대로, 백업 남김 (TASKY_HOME 임시 폴더에서)
+        if let home = ProcessInfo.processInfo.environment["TASKY_HOME"] {
+            let file = HookCleanup.Tool.claude.file
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? Data(#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"/old/Kongpod\" --hook claude"},{"type":"command","command":"other"}]}]}}"#.utf8).write(to: file)
-            check(HookInstaller.pointsToLegacy(.claude), "옛 훅 찾기")
-            try? HookInstaller.set(.claude, installed: true)
+            try? Data(#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"/old/Kongpod\" --hook claude"},{"type":"command","command":"other"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"\"/x/Tasky\" --hook claude"}]}]}}"#.utf8).write(to: file)
+            check(HookCleanup.count(.claude) == 2, "옛 훅 2개 찾기")
+            try? HookCleanup.remove(.claude)
             let after = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-            check(!HookInstaller.pointsToLegacy(.claude) && HookInstaller.isInstalled(.claude) && after.contains("other"), "옛 훅을 새 것으로, 다른 훅은 그대로")
-            try? FileManager.default.removeItem(at: file)
-            var got: [String: Any]?
-            let server = HookServer { got = $0 }
-            server.start()
+            let backups = ((try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []).filter { $0.contains("tasky-backup") }
+            check(HookCleanup.count(.claude) == 0 && after.contains("other") && !after.contains("SessionStart") && backups.count == 1, "Tasky 훅 0개, 다른 훅 그대로, 백업 1개")
+            try? HookCleanup.remove(.claude)
+            let again = ((try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []).filter { $0.contains("tasky-backup") }
+            check(again.count == 1, "뺄 훅이 없으면 파일·백업을 건드리지 않음")
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: home).appendingPathComponent(".claude"))
+            // 지우지 못한 훅이 남아도 도구가 깨지지 않게 --hook은 바로 0으로 끝난다
             let p = Process()
             p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
             p.arguments = ["--hook", "codex"]
-            let pipe = Pipe()
-            p.standardInput = pipe
             try? p.run()
-            pipe.fileHandleForWriting.write(Data(#"{"session_id":"x","hook_event_name":"Stop","cwd":"/tmp/a"}"#.utf8))
-            try? pipe.fileHandleForWriting.close()
-            let deadline = Date().addingTimeInterval(3)
-            while got == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-            check(got?["tasky_tool"] as? String == "codex" && got?["hook_event_name"] as? String == "Stop", "훅이 소켓으로 전달")
+            p.waitUntilExit()
+            check(p.terminationStatus == 0, "--hook은 아무것도 안 하고 0")
         }
 
-        // F6 싱잉볼: 알림 보류 규칙, 소리 세기, 오디오 엔진 켜고 끄기
-        var rest = RestSession(start: Date())
-        check(RestSession.route(.done) == .hold && RestSession.route(.failed) == .hold, "끝남·실패는 보류")
-        check(RestSession.route(.waiting) == .small && RestSession.route(.working) == .none, "승인 대기는 작게, 일하는 중은 없음")
-        rest.hold("a"); rest.hold("a"); rest.hold("b")
-        check(rest.held == ["a", "b"], "보류는 중복 없이")
+        // F6 싱잉볼: 소리 세기, 오디오 엔진 켜고 끄기
         check(BowlSynth.targetLevel(angularSpeed: 0) == 0 && BowlSynth.targetLevel(angularSpeed: 0.3) == 0, "느리면 울리지 않음")
         check(BowlSynth.targetLevel(angularSpeed: 3) == 1 && BowlSynth.targetLevel(angularSpeed: -3) == 1, "적당한 속도에서 가장 큼(방향 무관)")
         check(BowlSynth.targetLevel(angularSpeed: 1.5) < 1 && BowlSynth.targetLevel(angularSpeed: 12) < 1, "느리거나 너무 빠르면 작음")
         let d = BowlSynth.decayFactor(sampleRate: 44_100, seconds: 6)
         check(abs(powf(d, 6 * 44_100) - 0.01) < 0.001, "치기 소리는 6초에 1/100로 줄어듦")
-        // 쉼 안·밖의 알림 결정 (App이 쓰는 함수 그대로)
-        func session(_ st: AgentSession.State, _ id: String) -> AgentSession {
-            AgentSession(id: id, tool: "claude", cwd: "/tmp/x", state: st, updated: Date())
-        }
-        var none: RestSession? = nil
-        check(RestSession.shouldAnnounce(&none, session(.done, "x")), "쉼 밖 알림은 그대로")
-        var resting: RestSession? = RestSession(start: Date())
-        check(!RestSession.shouldAnnounce(&resting, session(.done, "d")) && resting?.held == ["d"], "쉬는 중 끝남 → 알림 없음, 보류 1건")
-        check(!RestSession.shouldAnnounce(&resting, session(.waiting, "w")) && resting?.held == ["d"], "쉬는 중 승인 대기 → 알림 없음, 보류 추가 없음")
         let synth = BowlSynth()
         do {
             try synth.start()
@@ -308,47 +271,30 @@ enum SelfTest {
             check(!synth.isRunning, "오디오 엔진 정지")
         } catch { print("NOTE: 오디오 출력 장치가 없어 엔진 검사를 건너뜀 (\(error.localizedDescription))") }
 
-        // F8 귀환 브리핑: 모으기 규칙
+        // F8 귀환 브리핑: 모으기 규칙 (F34: 변환만)
         let away = Date(timeIntervalSince1970: 10_000)
-        func ses(_ st: AgentSession.State, _ id: String, _ t: Double, tool: String = "claude") -> AgentSession {
-            AgentSession(id: id, tool: tool, cwd: "/tmp/\(id)", state: st, updated: Date(timeIntervalSince1970: t))
-        }
+        func conv(_ name: String, _ t: Double) -> (Date, [URL]) { (Date(timeIntervalSince1970: t), [URL(fileURLWithPath: "/tmp/\(name)")]) }
+        func kinds(_ b: Briefing) -> [String] { b.items.map { if case .conversion(_, let u) = $0 { u[0].lastPathComponent } else { "?" } } }
         var b = Briefing()
-        check(b.collect(sessions: [ses(.done, "x", 20_000)], conversions: []) == 0 && b.items.isEmpty, "비운 적 없으면 모으지 않음")
+        check(b.collect(conversions: [conv("x", 20_000)]) == 0 && b.items.isEmpty, "비운 적 없으면 모으지 않음")
         b.leave(at: away)
         b.leave(at: away.addingTimeInterval(500))
         check(b.awaySince == away, "겹친 자리 비움은 처음 시각 유지")
-        let added = b.collect(sessions: [
-            ses(.done, "old", 9_000), ses(.done, "new", 10_100), ses(.failed, "bad", 10_200),
-            ses(.waiting, "wait", 5_000), ses(.working, "busy", 10_300),
-        ], conversions: [(Date(timeIntervalSince1970: 9_999), [URL(fileURLWithPath: "/tmp/a")]),
-                         (Date(timeIntervalSince1970: 10_050), [URL(fileURLWithPath: "/tmp/b")])])
-        func kinds(_ b: Briefing) -> [String] {
-            b.items.map { if case .agent(let s) = $0 { s.id } else if case .conversion(_, let u) = $0 { u[0].lastPathComponent } else { "?" } }
-        }
-        check(added == 4 && kinds(b) == ["wait", "bad", "new", "b"], "포함·제외·순서 \(kinds(b))")
-        check(b.awaySince == nil && b.collect(sessions: [ses(.done, "z", 99_999)], conversions: []) == 0, "한 번 모으면 다음 돌아옴까지 0건")
-        b.leave(at: away)
-        b.collect(sessions: [ses(.done, "wait", 10_400)], conversions: [])
-        let waitItem = b.items.first { if case .agent(let s) = $0 { s.id == "wait" } else { false } }
-        check(kinds(b).filter { $0 == "wait" }.count == 1 && waitItem?.group == 2, "같은 세션은 하나(최신 상태로 묶음 이동)")
+        check(b.collect(conversions: [conv("a", 9_999), conv("b", 10_050), conv("c", 10_100)]) == 2 && kinds(b) == ["c", "b"], "비운 뒤 것만, 최근 순 \(kinds(b))")
+        check(b.awaySince == nil && b.collect(conversions: [conv("z", 99_999)]) == 0, "한 번 모으면 다음 돌아옴까지 0건")
         let shown = b.items
         b.leave(at: away)
-        b.collect(sessions: [ses(.done, "later", 10_500)], conversions: [])
+        b.collect(conversions: [conv("later", 10_500)])
         b.remove(shown)
         check(kinds(b) == ["later"], "닫으면 보여 준 항목만 비움(창이 열린 사이 새로 모인 것은 남음)")
         b.clear()
         check(b.items.isEmpty, "비움")
-        b.leave(at: away)
-        check(b.collect(sessions: [ses(.done, "old2", 9_000)], conversions: []) == 0 && b.items.isEmpty, "그 사이 일이 없으면 0건")
 
         // 자리 비움 출처: 뚜껑 닫기(잠금→잠자기→깨어나기→잠금 해제)는 잠금 해제에서 돌아옴
         var aw = AwayState()
         check(aw.start("lock") && !aw.start("sleep") && !aw.end("sleep") && aw.end("lock"), "잠금+잠자기는 잠금 해제에서 돌아옴")
         check(aw.start("rest") && !aw.start("lock") && !aw.end("lock") && aw.end("rest"), "쉼 중 잠금 해제는 아직 돌아옴 아님")
         check(!aw.end("sleep") && aw.sources.isEmpty, "시작 없이 온 끝은 무시")
-        let only = [ses(.done, "c", 1, tool: "claude"), ses(.done, "x", 1, tool: "codex")].filter { PetController.accepts("claude", tool: $0.tool) }
-        check(only.map(\.id) == ["c"] && PetController.accepts("all", tool: "codex"), "펫 도구 설정에 맞는 작업만")
 
         // F11 캐릭터: 그림 찾기(임시 폴더)
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("tasky-f11-\(UUID().uuidString)")
@@ -598,19 +544,6 @@ enum SelfTest {
             check(Awake.lidShouldBlock(on: true, checked: true, onAC: false, percent: 31, threshold: 30), "기준 위면 막음")
             check(!Awake.lidShouldBlock(on: true, checked: true, onAC: false, percent: 30, threshold: 30), "기준 이하면 풀림")
         }
-        // F18 3D 곰: 스프링·모션
-        var sp = Spring(stiffness: 120, damping: 14)
-        var peak = 0.0
-        for _ in 0..<240 { sp.step(to: 1, dt: 1.0 / 60); peak = max(peak, sp.value) }
-        check(abs(sp.value - 1) < 0.01 && peak > 1 && peak < 1.3, "3D 스프링이 넘쳤다가 목표로 돌아옴 \(peak)")
-        var stiff = Spring(); stiff.step(to: 1, dt: 0.1)
-        check(stiff.value.isFinite && abs(stiff.value) < 2, "3D 스프링 큰 dt에도 안정")
-        let far = BearMotion.pose(.idle, t: 1, look: CGPoint(x: 1, y: 0), lean: 0, facingRight: false, reduce: false)
-        check(abs(far.headYaw - BearPose.headYawLimit) < 1e-9, "3D 고개는 커서 쪽 최대 25°")
-        check(BearMotion.pose(.drag, t: 0.3, look: .zero, lean: 0, facingRight: false, reduce: true).bodyTilt == 0
-              && BearMotion.pose(.drag, t: 0.3, look: .zero, lean: 0, facingRight: false, reduce: false).bodyTilt != 0, "3D 동작 줄이기면 대롱대롱 없음")
-        check(BearMotion.pose(.sleepy, t: 1, look: .zero, lean: 0, facingRight: false, reduce: false).eyes < 0.2, "3D 졸면 눈 감음")
-
         // F15 창 정리: 영역 계산·순환·가장자리·좌표
         let area = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let win = CGRect(x: 100, y: 100, width: 500, height: 400)
@@ -653,22 +586,6 @@ enum SelfTest {
         print("시스템 단축키(켜진 것):", SystemHotKeys.load().count, "개, 기본 창 정리 키와 겹침:",
               SnapAction.allCases.filter { SystemHotKeys.conflicts($0.defaultKey, in: SystemHotKeys.load()) }.map(\.title))
 
-        // F14 작업 구슬
-        let beadNow = Date()
-        func ses(_ id: String, _ st: AgentSession.State, tool: String = "claude", app: String? = nil, seen: Bool = true, ago: Double = 0) -> AgentSession {
-            var x = AgentSession(id: id, tool: tool, cwd: "/tmp/\(id)", state: st, updated: beadNow.addingTimeInterval(-ago), summary: nil, app: app)
-            x.seen = seen
-            return x
-        }
-        let mix = [ses("a", .working), ses("b", .working, ago: 5), ses("c", .waiting), ses("d", .done, seen: false), ses("e", .done)]
-        check(BeadModel.beads(sessions: mix, converting: 0, frontApp: nil, accepts: { _ in true }).count == 4, "본 끝남은 구슬에서 빠짐")
-        let front = BeadModel.beads(sessions: [ses("a", .working, app: "term", ago: 10), ses("b", .working, app: "term"), ses("c", .waiting)],
-                                    converting: 0, frontApp: "term", accepts: { _ in true })
-        check(front.filter(\.big).count == 1 && front.first { $0.big }?.title.hasPrefix("b") == true, "앞 앱의 가장 최근 세션만 큰 구슬")
-        let six = BeadModel.beads(sessions: (0..<6).map { ses("s\($0)", .working) }, converting: 0, frontApp: nil, accepts: { _ in true })
-        check(six.count == 4 && six.last?.kind == .more(3), "6개면 3개 + \"+3\"")
-        check(BeadModel.beads(sessions: [ses("x", .working, tool: "codex")], converting: 1, frontApp: nil, accepts: { $0 == "claude" }).map(\.tag) == ["⇄"],
-              "받지 않는 도구는 빠지고 변환은 남음")
         // F17
         let t1 = Ticker.every("검사", 100) { _ in }, t2 = Ticker.every("검사", 100) { _ in }
         check(Ticker.live.first { $0.name == "검사 (100초마다)" }?.count == 2, "타이머 2개 셈")
@@ -803,7 +720,7 @@ enum SelfTest {
             let h = Geometry.halfRing(count: 6, center: c, radius: 100, base: 90)
             check(h.count == 6 && h.allSatisfy { $0.y >= c.y - 20 }, "원형 메뉴: 반원 6칸")
             check(ClockMode.allCases.map(\.title) == ["항상", "갖다대면", "안 봄"], "받침대 보기 3가지")
-            check(["today", "quick", "drawer", "capture", "awake", "settings"].allSatisfy { GlassButton.resources?.image(forResource: "ring-\($0)")?.size == CGSize(width: 24, height: 24) }, "원형 메뉴: 둥근 선 아이콘 6개(24pt SVG)")
+            check(["today", "quick", "drawer", "capture", "awake", "settings"].allSatisfy { Resources.bundle?.image(forResource: "ring-\($0)")?.size == CGSize(width: 24, height: 24) }, "원형 메뉴: 둥근 선 아이콘 6개(24pt SVG)")
         }
         // F27 변환 칸
         do {
@@ -899,10 +816,6 @@ enum SelfTest {
             check(ClipWindow.listed([a, b], query: "").count == 2, "클립보드: 고정 항목도 목록에(키보드로 고르기)")
         }
         check(SnapController.isHelpChord([.control, .option]) && SnapController.isHelpChord([.control, .option, .capsLock]) && !SnapController.isHelpChord([.control, .option, .shift]) && !SnapController.isHelpChord([.control]), "창 정리 도움말: ⌃⌥만")
-        // F27 작업 알림: 승인 대기만 패널
-        check(AgentAlert.showsPanel(.waiting) && !AgentAlert.showsPanel(.done) && !AgentAlert.showsPanel(.failed) && !AgentAlert.showsPanel(.working), "작업 알림: 승인 대기만 패널")
-        check(AgentAlert.askText(["tool_name": "Bash", "tool_input": ["command": "rm -rf build\necho"]]) == "Bash · rm -rf build", "승인 내용: 도구 · 명령 첫 줄")
-        check(AgentAlert.askText(["message": "Claude needs your permission"]) == "Claude needs your permission" && AgentAlert.askText([:]) == nil, "승인 내용: 안내 문구")
         // F26 메뉴 막대 제목
         do {
             var g = Glance(); g.tasks = 3; g.tasksOn = true; g.next = "2:00 치과"
@@ -921,15 +834,11 @@ enum SelfTest {
                          TaskItem(id: "d", title: "치과", date: at(14, 0), hasTime: true, isEvent: true),
                          TaskItem(id: "e", title: "저녁", date: at(19, 0), hasTime: true, isEvent: true),
                          TaskItem(id: "f", title: "내일 일정", date: at(9, 0, day: 5), hasTime: true, isEvent: true)]
-            let g = Glance.make(items: items, states: [.working, .done, .waiting], now: now, calendar: cal)
+            let g = Glance.make(items: items, now: now, calendar: cal)
             check(g.tasks == 2, "칩: 남은 할 일 2(일정 제외)")
             check(g.next == "2:00 치과", "칩: 다음 일정은 오늘 가장 가까운 것 \(g.next)")
-            check(g.dots == [.waiting, .done], "칩: 상태 점은 급한 순, 하는 중 제외")
-            check(Glance.make(items: [], states: [], now: now, calendar: cal).isEmpty, "칩: 없으면 비어 있음")
-            var ag = Glance(); ag.dots = [.done, .done]
-            var aw = Glance(); aw.dots = [.waiting, .done]
-            check(ag.isEmpty && aw.dots.first == .waiting, "배지: 작업 상태는 칩이 아니라 곰 배지(가장 급한 상태 색)")
-            check(Glance.make(items: [], tasksOn: true, states: [], now: now, calendar: cal).isEmpty, "칩: 할 일 0개면 칩 없음(H2)")
+            check(Glance.make(items: [], now: now, calendar: cal).isEmpty, "칩: 없으면 비어 있음")
+            check(Glance.make(items: [], tasksOn: true, now: now, calendar: cal).isEmpty, "칩: 할 일 0개면 칩 없음(H2)")
             var withClock = Glance(); withClock.tasks = 1
             let w0 = GlanceChips.width(withClock); withClock.clock = "13:15:51"
             check(GlanceChips.width(withClock) > w0 && Glance(clock: "1:00").isEmpty, "칩: 시계를 합치면 길어지고, 시계만으로는 비어 있음(H1)")
@@ -949,25 +858,6 @@ enum SelfTest {
             let qm = QuickRun.candidates("회의", tasks: items, clips: ["회의록 링크"], now: now, calendar: cal)
             check(qm.first?.kind == .task("c", isEvent: true) && qm.contains { $0.kind == .clip(0) } && qm.last?.kind == .add(title: "회의", date: nil, hasTime: false), "빠른 실행: 검색 → 할 일·클립보드, 맨 뒤 할 일 추가")
             check(Geometry.islandSize(dock: .top, expanded: false, chips: 200).width > Geometry.islandSize(dock: .top, expanded: false).width, "알약: 칩만큼 길어짐")
-        }
-
-        // F26 세션 제목·끝남 알림 판정
-        do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tasky-title-\(ProcessInfo.processInfo.processIdentifier)")
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            func write(_ name: String, _ lines: [String]) -> String {
-                let u = dir.appendingPathComponent(name); try? lines.joined(separator: "\n").write(to: u, atomically: true, encoding: .utf8); return u.path
-            }
-            let both = write("a.jsonl", [#"{"type":"user","message":"hi"}"#, #"{"type":"ai-title","aiTitle":"옛 제목"}"#,
-                                         #"{"type":"custom-title","customTitle":"플레이리스트 개발"}"#, #"{"type":"ai-title","aiTitle":"새 자동 제목"}"#])
-            check(SessionTitle.read(both) == "플레이리스트 개발", "세션 제목: 직접 바꾼 이름 먼저")
-            let ai = write("b.jsonl", [#"{"type":"ai-title","aiTitle":"옛 제목"}"#, #"{"type":"ai-title","aiTitle":"Daymelo 자동화"}"#])
-            check(SessionTitle.read(ai) == "Daymelo 자동화", "세션 제목: 마지막 자동 제목")
-            let cut = write("d.jsonl", ["가", #"{"type":"ai-title","aiTitle":"한글 중간에서 잘림"}"#])
-            let cutSize = (try? FileManager.default.attributesOfItem(atPath: cut)[.size] as? Int) ?? 0
-            check(SessionTitle.read(cut, tail: cutSize - 1) == "한글 중간에서 잘림", "세션 제목: 한글 글자 중간부터 읽어도 제목을 찾음")
-            check(SessionTitle.read(write("c.jsonl", [#"{"type":"user"}"#])) == nil && SessionTitle.read(dir.appendingPathComponent("없음").path) == nil, "세션 제목: 없으면 nil")
-            try? FileManager.default.removeItem(at: dir)
         }
 
         print(failures == 0 ? "selftest ok" : "selftest: \(failures) failed")

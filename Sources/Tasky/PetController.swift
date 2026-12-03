@@ -19,19 +19,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
         return NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: 1)
     }
-    /// 캐릭터 폴더 이름, "pod"는 콩깍지, "bear3d"는 3D 곰(기본, F18).
-    private var characterName: String {
-        get { "bear3d" }   // F28: 캐릭터는 테디(3D 곰) 하나만(사용자 결정 2026-11-06)
-        set {
-            UserDefaults.standard.removeObject(forKey: key("character"))
-            applyCharacter()
-            place(animated: false)
-        }
-    }
+    /// F34: 번들 픽셀 캐릭터. 2단계에서는 곰 한 장만(스프라이트는 3단계)
     private func applyCharacter() {
-        let name = characterName
-        petView.character = name == "bear3d" ? nil : Character(name: name)
-        if name == "bear3d" { if petView.bear == nil { petView.bear = Pet3DView(frame: petView.bounds) } } else { petView.bear = nil }
+        petView.character = Character(bundled: "bear")
     }
     /// 다른 펫들(펫끼리 반응용)
     var neighbors: () -> [PetController] = { [] }
@@ -58,10 +48,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         NSAnimationContext.runAnimationGroup { $0.duration = 0; pet.animator().setFrame(pet.frame, display: false) }
     }
     private let initialColor: Int
-    private let alertsMenu = NSMenu()
     private let pet: FloatingPanel
     private let petView: PetView
-    private var ring: FloatingPanel?
     private var outsideClickMonitor: Any?
     private var dragEndTimer: Timer?
     private var bubble: FloatingPanel?
@@ -74,8 +62,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private var origin: CGPoint = .zero      // 자유 상태 위치(붙었을 때는 가장자리를 따라가는 좌표로 씀)
     private var screenID: Int?
     private var hoverWork: DispatchWorkItem?
-    /// 지금 진행 중인 변환 수(작업 구슬용)
-    private var convertingCount = 0 { didSet { updateBeads() } }
+    /// 지금 진행 중인 변환 수
+    private var convertingCount = 0
 
     /// `index`는 몇 번째 펫인지. 색과, 처음 놓일 자리를 조금씩 비키는 데 쓴다.
     init(id: String, index: Int) {
@@ -89,44 +77,23 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.bodyColor = bodyColor
         applyCharacter()
         let menu = NSMenu()
-        let alertsItem = NSMenuItem(title: "작업 알림 받기", action: nil, keyEquivalent: "")
-        for (value, title) in Self.alertTools {
-            let item = ClosureMenuItem(title) { [weak self] in self?.alertTool = value }
-            item.representedObject = value
-            alertsMenu.addItem(item)
-        }
-        alertsItem.submenu = alertsMenu
         // F27 피드백: 오른쪽 클릭 = 핵심 기능 메뉴(AI 작업 알림은 꺼 둠)
         for (title, run) in coreMenuItems() { menu.addItem(title.isEmpty ? .separator() : ClosureMenuItem(title) { DispatchQueue.main.async(execute: run) }) }
-        if AgentFeature.enabled { menu.addItem(.separator()); menu.addItem(alertsItem) }
         petView.menu = menu
         restore(index: index)
-        refreshAlertsMenu()
         place(animated: false)
         pet.orderFrontRegardless()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.place(animated: true) }
         NotificationCenter.default.addObserver(forName: TaskStore.changedNote, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            self.updateTaskBadge()
-            if self.standEvents.panel != nil, !TaskWindow.shared.isEditing { self.showStandEvents() }   // 체크·고친 결과를 목록에 반영
-            if self.dock.isDocked, self.ring == nil, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
+            if self.dock.isDocked, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
         }
         // F26: 칩의 '다음 일정'·남은 수는 시간이 지나면 바뀐다(1분마다 다시 그림)
         chipTimer = Ticker.every("칩 시간 갱신", 60) { [weak self] _ in
             guard let self else { return }
-            self.updateTaskBadge()
-            if self.dock.isDocked, self.ring == nil, !self.hovering { self.place(animated: true) }
+            if self.dock.isDocked, !self.hovering { self.place(animated: true) }
         }
-        NotificationCenter.default.addObserver(forName: ClockMode.changed, object: nil, queue: .main) { [weak self] _ in
-            self?.updateClock()
-            self?.agentsChanged(nil, announce: false)   // 구슬 켜기·끄기도 같은 알림
-        }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
-            [weak self] _ in
-            self?.updateBeads()   // 맨 앞 앱이 바뀌면 큰 구슬이 바뀐다
-        }
-        DispatchQueue.main.async { [weak self] in self?.updateClock() }
         lifeTimers = [
             Ticker.every("졸 시간인지 보기", 30) { [weak self] _ in
                 guard let self, self.petView.base == .idle, Interaction.isSleepy(last: self.lastInteraction) else { return }
@@ -141,8 +108,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     func setVisible(_ visible: Bool) {
         if !visible { briefingWindow?.close() }
-        defer { updateClock(); updateBeads() }
-        closeRing()
         closeDrawer()
         if !visible { closeSettings() }
         if visible { pet.orderFrontRegardless() } else { pet.orderOut(nil) }
@@ -179,8 +144,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         } else {
             pet.setFrame(f, display: true)
         }
-        // 붙으면 시계·구슬은 알약 안에 있으므로 숨기고, 떨어지면 다시
-        DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.25 : 0)) { [weak self] in self?.updateClock(); self?.updateBeads() }
     }
 
     /// 새 알림으로 잠깐 펼친 상태와 알약 테두리 색(커서를 올리면 지운다)
@@ -188,30 +151,20 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private var alertBorder: NSColor?
     private var alertOpenID = 0
 
-    /// 알약 내용: 작업 색 점(급한 순 3개 + 나머지 수), 시계, 가장 급한 작업 한 줄
+    /// 알약 내용: 시계, 할 일 요약 (F34: 작업 색 점은 AI 작업 알림과 함께 뺐다)
     private func islandContent(expanded: Bool) -> PetView.Island {
-        let rank: [AgentSession.State: Int] = [.waiting: 0, .failed: 1, .done: 2, .working: 3]
-        let shown = (agents?.ordered ?? []).filter { accepts($0.tool) && ($0.state != .done || !$0.seen) }
-            .sorted { rank[$0.state]! < rank[$1.state]! }
-        var i = PetView.Island(vertical: dock != .bottom && dock != .top, expanded: expanded, dots: shown.prefix(3).map { $0.state.color },
-                               extra: max(shown.count - 3, 0), clock: ClockMode.text(Date(), seconds: false), border: alertBorder)
+        var i = PetView.Island(vertical: dock != .bottom && dock != .top, expanded: expanded,
+                               clock: ClockMode.text(Date(), seconds: false), border: alertBorder)
         i.glance = glance
         i.dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let tasks = pendingTasks
         i.rows = Array((tasks.map(\.title) + (i.glance.next.isEmpty ? [] : [i.glance.next])).prefix(3))
-        // F27: '끝남' 같은 문구는 알약에 넣지 않는다. 허락 기다림만 한 줄로, 나머지는 할 일 요약
-        if let top = shown.first, top.state == .waiting {
-            i.line = "\(top.shortName) 허락을 기다려요"
-            i.lineColor = top.state.color
-        } else {
-            i.line = tasks.isEmpty ? "오늘 할 일을 다 했어요" : "할 일 \(tasks.count)개 남았어요"
-            i.lineColor = tasks.isEmpty ? .secondaryLabelColor : .systemOrange
-        }
+        i.line = tasks.isEmpty ? "오늘 할 일을 다 했어요" : "할 일 \(tasks.count)개 남았어요"
+        i.lineColor = tasks.isEmpty ? .secondaryLabelColor : .systemOrange
         return i
     }
 
     func petDragged(by delta: CGVector) {
-        closeRing()
         if petView.base != .drag {
             touched()
             stopMoving()   // 던지기·걷기 중에 잡으면 그 자리에서 멈춘다
@@ -298,11 +251,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     func petHover(_ inside: Bool) {
-        // 받침대 구슬로 커서를 옮기는 중이면 아직 '봤다'로 치지 않는다(구슬을 누를 수 있게)
-        if inside { touched() } else if !(stand?.panel.frame.contains(NSEvent.mouseLocation) ?? false) { seeAgents() }   // 올렸다 떼면 '봤다'(올린 동안은 구슬을 누를 수 있게 남김)
-        scheduleHoverRing(inside)
+        if inside { touched() }
         hovering = inside
-        updateClock()
         hoverWork?.cancel()
         hoverKeyTimer?.invalidate()
         hoverKeyTimer = nil
@@ -314,7 +264,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 self.openDrawer(pinned: false)
             }
         }
-        guard dock.isDocked, ring == nil, drawer == nil else { return }
+        guard dock.isDocked, drawer == nil else { return }
         if inside { alertBorder = nil }
         if inside {
             let work = DispatchWorkItem { [weak self] in self?.place(animated: true, out: 1) }
@@ -330,7 +280,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 커서가 알약 밖으로 나갈 때까지 0.25초마다 보고 접는다(다시 들어온 신호가 오면 취소됨)
     private func collapseWhenOutside() {
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.dock.isDocked, self.ring == nil, self.drawer == nil else { return }
+            guard let self, self.dock.isDocked, self.drawer == nil else { return }
             if self.pet.frame.contains(NSEvent.mouseLocation) { self.collapseWhenOutside(); return }
             self.place(animated: true)
         }
@@ -351,27 +301,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         save()
     }
 
-    // MARK: 링
-
-    // MARK: 작업 알림
-
-    var agents: AgentStore?
-    static let alertTools = [("all", "전부"), ("claude", "Claude만"), ("codex", "Codex만")]
-    /// 이 펫이 알림을 받을 도구: "all" | "claude" | "codex"
-    var alertTool: String {
-        get { UserDefaults.standard.string(forKey: key("alertTool")) ?? "all" }
-        set {
-            UserDefaults.standard.set(newValue, forKey: key("alertTool"))
-            refreshAlertsMenu()
-            agentsChanged(nil, announce: false)
-        }
-    }
-    private func refreshAlertsMenu() {
-        alertsMenu.items.forEach { $0.state = ($0.representedObject as? String) == alertTool ? .on : .off }
-    }
-    func accepts(_ tool: String) -> Bool { Self.accepts(alertTool, tool: tool) }
-    static func accepts(_ setting: String, tool: String) -> Bool { setting == "all" || setting == tool }
-
     // MARK: 귀환 브리핑 (F8)
 
     private(set) var briefing = Briefing()
@@ -381,14 +310,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     func leaveBriefing() { briefing.leave() }
 
-    /// 돌아옴: 이 펫이 받는 도구의 작업과 이 펫의 변환만 모은다. 새로 생기면 손을 흔든다.
+    /// 돌아옴: 이 펫의 변환만 모은다. 새로 생기면 손을 흔든다.
     func collectBriefing() {
-        let sessions = (agents?.ordered ?? []).filter { accepts($0.tool) }
-        if briefing.collect(sessions: sessions, conversions: conversions) > 0, pet.isVisible { petView.react(.briefing) }
+        if briefing.collect(conversions: conversions) > 0, pet.isVisible { petView.react(.briefing) }
     }
 
     func openBriefing() {
-        closeRing()
         guard briefingWindow == nil else { return }
         let shown = briefing.items
         briefingWindow = BriefingWindow(items: shown, nextTo: pet.frame, in: screen.visibleFrame) { [weak self] in
@@ -397,61 +324,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
         follow(briefingWindow?.panel)
     }
-    private var agentPanel: FloatingPanel?
-    private var agentList: AgentListController?
-    private var agentClickMonitor: Any?
-
-    /// 몸 안 콩알은 이 펫이 받는 도구의 작업만 보여준다. 말풍선·알림음은 `announce`일 때만.
-    func agentsChanged(_ s: AgentSession?, announce: Bool) {
-        guard let agents else { return }
-        petView.beans = []   // F26: 구슬 대신 머리 위 칩
-        updateBeads()
-        updateTaskBadge()
-        agentList?.reload()
-        if dock.isDocked, ring == nil, !hovering { place(animated: true) } else if let i = petView.island { petView.island = islandContent(expanded: i.expanded) }
-        // AI 작업 기능이 꺼져 있으면 곰도 반응하지 않는다(짧은 답마다 '끝남' 반응하던 것)
-        guard AgentFeature.enabled, announce, let s, pet.isVisible || App.petsHidden, s.state != .working else { return }
-        petView.react(s.state == .waiting ? .jobWaiting : s.state == .failed ? .jobFailed : .jobDone)
-        // F27: 패널은 승인이 필요할 때만. 끝남·실패는 상태 구슬과 작업 목록에서 본다
-        guard AgentAlert.showsPanel(s.state) else { return }
-        if dock.isDocked, pet.isVisible {   // 알약: 상태 색 테두리 + 3초 펼침
-            alertBorder = s.state.color
-            alertOpen = true
-            alertOpenID += 1
-            let id = alertOpenID
-            place(animated: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self, self.alertOpenID == id else { return }
-                self.alertOpen = false
-                if !self.hovering, self.dock.isDocked, self.ring == nil, self.drawer == nil { self.place(animated: true) }
-            }
-        }
-        var title = "\(s.shortName) 작업이 허락을 기다려요"
-        if s.whileOff { title += " (펫이 꺼져 있던 동안)" }
-        presentAlert(s, title: title, body: s.ask ?? "터미널에서 승인하거나 답해 주세요.")
-    }
-
-    private func presentAlert(_ s: AgentSession, title: String, body: String?) {
-        var actions: [AlertCard.Action] = []
-        if let app = s.app, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
-            actions.append(.init(title: "터미널로 가기") { NSWorkspace.shared.openApplication(at: url, configuration: .init()) })
-        }
-        actions.append(.init(title: "목록 보기") { [weak self] in self?.openAgentList() })
-        // 알약이면 펼친 알약을 피해서(옆 알약은 옆에)
-        // F26: 메뉴 막대만 쓰면 상태 칸 아래에
-        if !pet.isVisible, let bar = App.menuBarAnchor() {
-            alertCard.show(session: s, title: title, body: body, actions: actions, near: bar.frame, in: bar.visible)
-            return
-        }
-        let v = screen.visibleFrame, c = CGPoint(x: pet.frame.midX, y: pet.frame.midY)
-        let near = dock.isDocked ? Geometry.islandFrame(dock: dock, expanded: true, center: c, in: v) : pet.frame
-        let side: CGFloat = !dock.isDocked || dock == .top || dock == .bottom ? 0 : dock.mirrored ? 1 : -1
-        alertCard.show(session: s, title: title, body: body, actions: actions, near: near, in: v, beside: side)
-        follow(alertCard.panel)
-    }
-
-    private let alertCard = AlertCard()
-
     // MARK: 싱잉볼 쉼 (F6)
 
     var onBowl: ((PetController) -> Void)?
@@ -463,8 +335,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         guard let window, window.isVisible else { return }
         pet.addChildWindow(window, ordered: .above)
     }
-
-    func dismissAlert() { alertCard.dismiss() }
 
     /// 클립보드에 새로 복사됨: 잠깐 받아 드는 반응 + 앞부분 쪽지
     func copied(_ item: ClipItem) {
@@ -481,162 +351,14 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private var hovering = false
 
-    // MARK: 받침대 (F27 1번: 곰 발밑 유리 받침 — 시계·할 일·다음 일정·상태 구슬)
-
-    private var stand: (panel: FloatingPanel, view: StandView, timer: Timer)?
-    /// 가장 급한 작업 상태(구슬 색). 받침대가 숨어 있어도 기억한다
-    private var agentState: AgentSession.State?
-
-    /// 받침대를 보일지: 설정 '알림 디스플레이 보기' — 항상 / 갖다대면(곰이나 받침대 위에 커서) / 안 봄
-    /// 오늘 카드가 받침대 자리에서 열려 있는 동안 숨김
-    private var standHidden = false
-
-    private func updateClock() {
-        if standHidden { return }
-        if ring != nil { hideClock(); return }   // 원형 메뉴가 열려 있으면 받침대는 숨긴다(아래 칸과 겹침)
-        let overStand = (stand.map { $0.panel.frame.contains(NSEvent.mouseLocation) } ?? false) || (standEvents.panel?.frame.contains(NSEvent.mouseLocation) ?? false)
-        let show = pet.isVisible && !dock.isDocked && (ClockMode.current == .always || (ClockMode.current == .hover && (hovering || overStand)))
-        guard show else { hideClock(); return }
-        if stand == nil { showClock() }
-        updateTaskBadge()
-    }
-
-    private func showClock() {
-        let panel = FloatingPanel(size: CGSize(width: 200, height: StandView.height))
-        let view = StandView(frame: CGRect(origin: .zero, size: panel.frame.size))
-        view.orb.onClick = { [weak self] in self?.openBadgeSession() }
-        view.onEnter = { [weak self] in self?.showStandEvents() }
-        view.onExit = { [weak self] in
-            guard let self else { return }
-            self.hideStandEventsIfOutside()
-            if !self.hovering { self.seeAgents() }
-            self.updateClock()
-        }
-        panel.contentView = view
-        panel.orderFrontRegardless()
-        follow(panel)
-        // 다음 초가 바뀌는 순간에 맞춰 1초마다(늦게 바뀌어 보이지 않게)
-        let timer = Ticker.every("시계 초 넘기기", 1, from: Date(timeIntervalSince1970: ceil(Date().timeIntervalSince1970))) { [weak view] _ in
-            view?.clock = ClockMode.text(Date())
-        }
-        stand = (panel, view, timer)
-    }
-
     // MARK: 남은 할 일 (F24)
 
     private var chipTimer: Timer?
     deinit { chipTimer?.invalidate() }
     private var pendingTasks: [TaskItem] { TaskStore.anyOn ? TaskLogic.pending(TaskStore.shared.items, now: Date()) : [] }
-    /// F26: 칩 내용(남은 할 일·다음 일정·작업 점)
+    /// F26: 칩 내용(남은 할 일·다음 일정)
     private var glance: Glance {
-        Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn,
-                    states: (agents?.ordered ?? []).filter { accepts($0.tool) && ($0.state != .done || !$0.seen) }.map(\.state), now: Date())
-    }
-
-    /// 곰을 누르거나 올렸다 떼면 끝난 작업을 본 것으로 친다(F26 6차). 내 차례·실패는 남는다
-    private func seeAgents() {
-        guard let agents, agentState != nil else { return }
-        agents.markSeen(accepts); updateTaskBadge()
-    }
-
-    /// 구슬 누르기: 가장 급한 작업의 터미널을 앞으로
-    private func openBadgeSession() {
-        guard let agents, let st = agentState,
-              let s = agents.ordered.first(where: { accepts($0.tool) && $0.state == st && ($0.state != .done || !$0.seen) }) else { return }
-        if let app = s.app, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
-            NSWorkspace.shared.openApplication(at: url, configuration: .init())
-        }
-        agents.markSeen(accepts); updateTaskBadge()
-    }
-
-    /// 받침대 내용과 자리
-    private func updateTaskBadge() {
-        let g = glance
-        agentState = AgentFeature.enabled ? g.dots.first : nil
-        guard let (panel, view) = stand.map({ ($0.panel, $0.view) }) else { return }
-        view.clock = ClockMode.text(Date())
-        view.glance = g
-        view.orb.state = agentState
-        panel.ignoresMouseEvents = false   // 커서를 올리면 오늘 남은 일정 목록(곰 아래라 곰을 가리지 않음)
-        let size = view.fittingSize
-        let body = bodyFrame, v = screen.visibleFrame
-        let shown = body.intersection(v).isNull ? body : body.intersection(v)
-        let y = max(v.minY, shown.minY - size.height - 2)   // 곰 바로 아래(곰 클릭·드롭을 가리지 않게)
-        panel.setFrame(CGRect(x: min(max(shown.midX - size.width / 2, v.minX + 4), v.maxX - size.width - 4),
-                              y: y, width: size.width, height: size.height), display: true)
-    }
-
-    // MARK: 작업 구슬 (F14)
-
-    private var beadsPanel: FloatingPanel?
-    private var beadsView: BeadsView?
-
-    private func hideBeads() {
-        beadsPanel?.orderOut(nil)
-        beadsPanel = nil
-        beadsView = nil
-        petView.lean(0)
-    }
-
-    private func updateBeads() {
-        guard BeadsSetting.on, pet.isVisible, !dock.isDocked, let agents else { hideBeads(); return }
-        let beads = BeadModel.beads(sessions: agents.ordered, converting: convertingCount,
-                                    frontApp: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, accepts: accepts)
-        if beads.isEmpty { hideBeads(); return }
-        if beadsPanel == nil {
-            let size = CGSize(width: 280, height: BeadsView.labelHeight + BeadsView.big + 12)
-            let panel = FloatingPanel(size: size)
-            let view = BeadsView(frame: CGRect(origin: .zero, size: size))
-            view.onClick = { [weak self] in self?.openAgentList() }
-            panel.contentView = view
-            panel.orderFrontRegardless()
-            follow(panel)
-            beadsPanel = panel
-            beadsView = view
-        }
-        beadsView?.beads = beads
-        placeBeads()
-        // 내 차례 구슬이 옆에 있으면 그쪽으로 기운다(큰 구슬이 기다리면 똑바로 위를 본다)
-        if let view = beadsView, let panel = beadsPanel, let x = view.waitingX, !(beads.first { $0.kind == .waiting }?.big ?? false) {
-            petView.lean(panel.frame.minX + x < bodyFrame.midX ? -1 : 1)   // 화면 가장자리에서 패널이 밀려도 몸 가운데 기준
-        } else {
-            petView.lean(0)
-        }
-    }
-
-    private func placeBeads() {
-        guard let panel = beadsPanel else { return }
-        let v = screen.visibleFrame, body = bodyFrame
-        let shown = body.intersection(v).isNull ? body : body.intersection(v)
-        let top = shown.maxY + 2
-        let size = panel.frame.size
-        panel.setFrameOrigin(CGPoint(x: min(max(shown.midX - size.width / 2, v.minX), v.maxX - size.width),
-                                     y: min(top - BeadsView.labelHeight + 2, v.maxY - size.height)))
-    }
-
-    private func placeClock() { updateTaskBadge() }
-
-    /// F28 11차 B: 받침대 아래 오늘 남은 일정 목록
-    private let standEvents = StandEvents()
-    private func showStandEvents() {
-        guard let stand else { return }
-        let now = Date(), end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now))!
-        let list = TaskStore.anyOn ? TaskLogic.upcomingEvents(TaskStore.shared.items, now: now, days: 1).filter { $0.hasTime && ($0.date ?? end) < end } : []
-        let todos = TaskStore.anyOn ? TaskLogic.pending(TaskStore.shared.items, now: now) : []
-        standEvents.show(list, todos: todos, below: stand.panel.frame, parent: pet) { [weak self] in self?.hideStandEventsIfOutside(); self?.updateClock() }
-    }
-    private func hideStandEventsIfOutside() {
-        let m = NSEvent.mouseLocation
-        if stand?.panel.frame.contains(m) == true || standEvents.panel?.frame.contains(m) == true || TaskWindow.shared.isEditing { return }
-        standEvents.hide()
-    }
-
-    private func hideClock() {
-        standEvents.hide()
-        guard let stand else { return }
-        stand.timer.invalidate()
-        stand.panel.orderOut(nil)
-        self.stand = nil
+        Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
     }
 
     func setResting(_ on: Bool) {
@@ -647,46 +369,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.react(calm)
     }
 
-    func openAgentList() {
-        guard agentPanel == nil, let agents else { return }
-        closeRing()
-        closeDrawer()
-        let size = CGSize(width: 420, height: 380)
-        let v = screen.visibleFrame
-        let shown = pet.frame.intersection(v)
-        let c = Geometry.visibleCenter(of: pet.frame, in: v)
-        var x = c.x > v.midX ? shown.minX - size.width - 8 : shown.maxX + 8
-        x = min(max(x, v.minX + 8), v.maxX - size.width - 8)
-        let y = min(max(c.y - size.height / 2, v.minY + 8), v.maxY - size.height - 8)
-        let panel = FloatingPanel(size: size)
-        panel.keyable = true
-        panel.setFrame(CGRect(x: x, y: y, width: size.width, height: size.height), display: false)
-        let list = AgentListController(size: size, store: agents) { [weak self] in self?.closeAgentList() }
-        panel.contentView = list.view
-        panel.orderFrontRegardless()
-        agentPanel = panel
-        follow(panel)
-        agentList = list
-        agents.markSeen(accepts)
-        updateTaskBadge()
-        petView.beans = []
-        updateBeads()
-        agentClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in self?.closeAgentList() }
-    }
-
-    private func closeAgentList() {
-        if let m = agentClickMonitor { NSEvent.removeMonitor(m); agentClickMonitor = nil }
-        agentPanel?.orderOut(nil)
-        agentPanel = nil
-        agentList = nil
-    }
-
     /// F27 피드백: 두 번 누르기 → 오늘 카드(빠른 실행은 원형 메뉴·단축키로)
     func petDoubleClicked() {
-        hoverRingWork?.cancel()
         touched()
         stopMoving()
-        closeRing()
         petView.react(.click)
         if petView.island?.expanded == true { place(animated: false) }
         openToday()
@@ -715,39 +401,22 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     func openQuickRun() { QuickRunWindow.shared.open() }
 
     func petClicked() {
-        seeAgents()
-        hoverRingWork?.cancel()
         if !DrawerStore.shared.pinned, drawer != nil { closeDrawer() }   // 펫을 눌러도 바깥 클릭처럼 닫는다(끌기는 닫지 않고 함께 움직임)
         touched()
         stopMoving()
-        if petView.showsCharacter, pokes.poke() { closeRing(); petView.react(.sulk); return }
-        if ring != nil { closeRing(); return }   // 다시 누르면 닫기
+        if petView.showsCharacter, pokes.poke() { petView.react(.sulk); return }
         petView.react(.click)
         if petView.island?.expanded == true { place(animated: false) }
-        TodayCard.shared.close()
-        openRing(slots: mainSlots, acceptsFiles: false)   // F27 피드백: 한 번 누르기 = 원형 메뉴
+        openToday()   // shortcut: 세로 메뉴(F34 8단계) 전까지 한 번 누르기 = 오늘 카드
     }
 
     /// F26: 한 번 누르기 = 오늘 카드. 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다
     private func openToday() {
-        TodayCard.shared.showsAgents = AgentFeature.enabled
-        TodayCard.shared.agentRows = { [weak self] in
-            guard let self, let agents = self.agents else { return [] }
-            let rank: [AgentSession.State: Int] = [.waiting: 0, .failed: 1, .working: 2, .done: 3]
-            return agents.ordered.filter { self.accepts($0.tool) && ($0.state != .done || !$0.seen) }
-                .sorted { rank[$0.state]! < rank[$1.state]! }
-                .map { ($0.shortName, $0.state == .waiting ? "허락 기다림" : $0.state == .failed ? "실패" : $0.state == .working ? "하는 중" : "끝남", $0.state.color) }
-        }
-        TodayCard.shared.onOpenAgents = { [weak self] in self?.openAgentList() }
         TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
         TodayCard.shared.footer = [("설정", { [weak self] in self?.openSettings() })]
-        // F27 10차 A+F: 받침대가 있으면 그 자리에서 카드로 자라나고, 열린 동안 받침대는 숨긴다
         if TodayCard.shared.isOpen { TodayCard.shared.close(); return }
-        if stand == nil, dock == .free, pet.isVisible { showClock(); updateTaskBadge() }
-        let from = dock == .free ? stand?.panel.frame : nil
-        TodayCard.shared.onClose = { [weak self] in self?.standHidden = false; self?.updateClock() }
-        TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: dock == .free, parent: pet, growFrom: from)
-        if from != nil { standHidden = true; stand?.panel.orderOut(nil) }
+        TodayCard.shared.onClose = {}
+        TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: dock == .free, parent: pet, growFrom: nil)
     }
 
     /// 원형 메뉴 아이콘 크림색 한 색(media/design/tasky/ring-colors, 2026-11-06)
@@ -756,7 +425,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// F27 3번 A: 반원 6칸(오늘 카드·빠른 실행·폴더 서랍·캡처·작업 목록·잠 안 자기). 이름표는 가리킨 칸 하나만.
     /// 빼꼼·그 사이 소식·설정은 메뉴 막대에서.
     private var mainSlots: [Slot] {
-        let waitingCount = agents?.waiting ?? 0
         let slots = [
             Slot(title: pendingTasks.isEmpty ? "오늘 카드" : "오늘 카드 · 할 일 \(pendingTasks.count)", symbol: "ring-today", badge: pendingTasks.isEmpty ? nil : pendingTasks.count, id: "today", color: Self.ringCream) { [weak self] in self?.openToday() },
             Slot(title: "빠른 실행", symbol: "ring-quick", id: "quickrun", color: Self.ringCream) { [weak self] in self?.openQuickRun() },
@@ -766,126 +434,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
             },
             Slot(title: "설정", symbol: "ring-settings", id: "settings", color: Self.ringCream) { [weak self] in self?.openSettings() },
-        ] + (AgentFeature.enabled ? [Slot(title: "작업 목록", symbol: "terminal", badge: waitingCount > 0 ? waitingCount : nil, id: "agents", color: Self.ringCream) { [weak self] in self?.openAgentList() }] : [])
+        ]
         // F21: 사용자가 옮긴 순서
         let order = RingOrder.apply(saved: UserDefaults.standard.stringArray(forKey: RingOrder.key) ?? [], ids: slots.map(\.id))
         return order.compactMap { id in slots.first { $0.id == id } }
-    }
-
-    /// 다른 패널 창(오늘 카드·서랍·알림 등)이 차지한 자리. 원형 메뉴가 피한다
-    private var occupiedFrames: [CGRect] {
-        let mine: [NSWindow?] = [pet, stand?.panel, ring]
-        return NSApp.windows.filter { w in w.isVisible && w.level >= .floating && w.frame.width > 60 && !mine.contains { $0 === w } }.map(\.frame)
-    }
-
-    /// F26: 마우스를 올리고 0.35초 머물면 원형 메뉴(포커스를 뺏지 않는 링, 커서가 떠나면 닫힘)
-    private var hoverRingWork: DispatchWorkItem?
-    static let hoverDelay = 0.35
-    /// F27 피드백: 원형 메뉴는 누를 때만(올려서 열기는 끔, 코드는 남김)
-    static let hoverRingOn = false
-    private var hoverRingTimer: Timer?
-    private func scheduleHoverRing(_ inside: Bool) {
-        hoverRingWork?.cancel()
-        guard Self.hoverRingOn, inside, ring == nil, drawer == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hovering, self.ring == nil, self.drawer == nil, self.dragOrigin == nil,
-                  NSEvent.pressedMouseButtons == 0, self.petView.base != .drag else { return }
-            self.openRing(slots: self.mainSlots, acceptsFiles: false, byHover: true)
-        }
-        hoverRingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDelay, execute: work)
-    }
-
-    private func openRing(slots: [Slot], acceptsFiles: Bool, byHover: Bool = false) {
-        closeRing()
-        hoverWork?.cancel()
-        hideClock()
-        if petView.island?.expanded == true { place(animated: false) }   // 펼친 알약에서 열면 먼저 접는다(링은 접힌 알약 기준)
-        let v = screen.visibleFrame
-        let body = bodyFrame
-        let center = Geometry.visibleCenter(of: body, in: v)
-        let bodySize = max(body.width, body.height)
-        var roomAbove = v.maxY - center.y > 96 + max(0, bodySize - 80) * 0.6 + 40
-        var points = Geometry.slotCenters(count: slots.count, dock: dock, center: center, size: bodySize, roomAbove: roomAbove)
-        var labelBelow = roomAbove   // 이름표 하나: 칸이 위면 몸 아래, 아니면 몸 위
-        if dock == .free {
-            // F27: 다른 패널과 겹치지 않는 쪽(위·아래·왼쪽·오른쪽)으로 반원을 편다
-            let radius = 96 + max(0, Double(bodySize) - 80) * 0.6
-            let base = Geometry.ringDirection(center: center, radius: radius, in: v, occupied: occupiedFrames, preferUp: roomAbove)
-            points = Geometry.halfRing(count: slots.count, center: center, radius: radius, base: base)
-            roomAbove = base == 90
-            labelBelow = base != 270
-        }
-        if petView.island != nil {   // 알약: 접힌 알약 안쪽으로 한 겹 부채꼴
-            roomAbove = false
-            points = Geometry.fanCenters(count: slots.count, dock: dock, pill: body)
-        }
-        let pad: CGFloat = 70
-        let xs = points.map(\.x) + [center.x], ys = points.map(\.y) + [center.y, body.minY - 40, body.maxY + 40]   // 펫 아래·위 이름표 자리
-        let rect = CGRect(x: xs.min()! - pad, y: ys.min()! - pad,
-                          width: xs.max()! - xs.min()! + pad * 2, height: ys.max()! - ys.min()! + pad * 2)
-
-        let panel = FloatingPanel(size: rect.size)
-        panel.keyable = !acceptsFiles   // 끌기 중에는 키 창을 바꾸지 않는다
-        panel.delegate = self
-        panel.setFrame(rect, display: false)
-        let view = RingView(frame: CGRect(origin: .zero, size: rect.size))
-        view.slots = slots
-        view.alwaysLabels = false   // F27: 이름표는 가리킨 칸 하나만, 한 곳에
-        view.origin = CGPoint(x: center.x - rect.minX, y: center.y - rect.minY)
-        if dock == .free { view.labelTop = labelBelow ? body.minY - rect.minY - 8 : body.maxY - rect.minY + 34 }
-        view.centers = points.map { CGPoint(x: $0.x - rect.minX, y: $0.y - rect.minY) }
-        view.acceptsFiles = acceptsFiles
-        view.onClose = { [weak self] in self?.closeRing() }
-        if !acceptsFiles { view.onReorder = { UserDefaults.standard.set($0, forKey: RingOrder.key) } }
-        panel.contentView = view
-        if acceptsFiles {
-            panel.orderFrontRegardless()
-            // 칸이 아닌 곳에 놓거나 끌기를 취소하면 링을 닫는다
-            dragEndTimer = Ticker.every("파일 끌기 끝났는지 보기", 0.2) { [weak self] _ in
-                if NSEvent.pressedMouseButtons == 0 { self?.closeRing() }
-            }
-        } else if byHover {
-            // 올려서 연 링은 키 창이 되지 않는다(쓰던 앱의 입력을 뺏지 않게). 커서가 링·펫 밖으로 나가면 닫는다.
-            panel.keyable = false
-            panel.orderFrontRegardless()
-            hoverRingTimer = Ticker.every("올려서 연 링 닫기", 0.2) { [weak self] _ in
-                guard let self, let ring = self.ring else { return }
-                let m = NSEvent.mouseLocation
-                if !ring.frame.insetBy(dx: -8, dy: -8).contains(m), !self.pet.frame.contains(m) { self.closeRing() }
-            }
-            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                self?.closeRing()
-            }
-        } else {
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(view)
-            // 링 밖(다른 앱)을 클릭하면 닫는다. 마우스 클릭만 보므로 손쉬운 사용 권한이 필요 없다.
-            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                self?.closeRing()
-            }
-        }
-        pet.orderFrontRegardless()   // 펫이 링 위에 오도록
-        ring = panel
-    }
-
-    private func closeRing() {
-        dragEndTimer?.invalidate()
-        dragEndTimer = nil
-        hoverRingTimer?.invalidate()
-        hoverRingTimer = nil
-        if petView.base == .fileNear { petView.react(calm) }
-        guard let panel = ring else { return }
-        ring = nil
-        if let m = outsideClickMonitor { NSEvent.removeMonitor(m); outsideClickMonitor = nil }
-        panel.delegate = nil
-        panel.orderOut(nil)
-        if dock.isDocked, !pet.frame.contains(NSEvent.mouseLocation) { place(animated: true) }
-        updateClock()
-    }
-
-    func windowDidResignKey(_ notification: Notification) {
-        if (notification.object as? NSWindow) === ring { closeRing() }
     }
 
     // MARK: 드롭 변환
@@ -895,7 +447,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         stopMoving()
         closeDrawer()
         if dock.isDocked { place(animated: true, out: 1) }
-        closeRing()
         // 서랍 키를 누른 채 오면 변환 대신 서랍(끌던 파일을 서랍 폴더에 놓을 수 있게)
         if NSEvent.modifierFlags.contains(drawerKey) { wheel.close(); openDrawer(pinned: false); return }
         // F27: 원형 변환 — 곰 위에 둥근 칸
@@ -1011,7 +562,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func openSettings() {
         guard settingsPanel == nil else { return }
-        closeRing()
 
         func popup(_ items: [String], selected: Int, _ pick: @escaping (Int) -> Void) -> NSPopUpButton {
             let p = NSPopUpButton()
@@ -1022,14 +572,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             return p
         }
         func check(_ on: Bool, _ toggle: @escaping (Bool) -> Void) -> NSView { SettingsTabs.toggle(on, toggle) }
-        let toolButtons = [HookInstaller.Tool.claude, .codex].map { tool -> NSButton in
-            let b = ClosureButton("") {}
-            func refresh() { b.title = HookInstaller.isInstalled(tool) ? "연결 끊기" : "연결" }
-            refresh()
-            b.handler = { _ = HookInstaller.confirmAndSet(tool, install: !HookInstaller.isInstalled(tool)); refresh() }
-            return b
-        }
-
         // 크기: 가로로 누운 볼륨 노브처럼 끌어서 조절
         let sizeSlider = NSSlider(value: Double(scale), minValue: 0.6, maxValue: 1.8, target: nil, action: nil)
         sizeSlider.isContinuous = true
@@ -1044,21 +586,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         large.symbolConfiguration = .init(pointSize: 17, weight: .regular)
         let sizeRow = NSStackView(views: [small, sizeSlider, large])
         sizeRow.spacing = 6
-
-        // 원형 메뉴 칸의 투명도(모든 펫 공통)
-        let glassSlider = NSSlider(value: RingView.transparency, minValue: 0, maxValue: 1, target: nil, action: nil)
-        glassSlider.isContinuous = true
-        glassSlider.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        let glassHandler = ClosureButton("") {}
-        let ringPreview = RingPreview()
-        glassHandler.handler = { [weak glassSlider, weak ringPreview] in
-            if let v = glassSlider?.doubleValue { RingView.transparency = v; ringPreview?.refresh() }
-        }
-        glassSlider.target = glassHandler
-        glassSlider.action = #selector(ClosureButton.performClick(_:))
-        settingsKeepAlive.append(glassHandler)
-        let glassRow = NSStackView(views: [NSTextField(labelWithString: "불투명"), glassSlider, NSTextField(labelWithString: "투명")])
-        glassRow.spacing = 6
 
         func hint(_ text: String) -> NSTextField {
             let t = NSTextField(labelWithString: text)
@@ -1223,8 +750,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let tabs = [
             SettingsTab(id: "general", title: "일반", symbol: "gearshape", content: SettingsTabs.grid([(nil, [
                 [label("로그인할 때 Tasky 열기"), check(LoginItem.isOn) { LoginItem.set($0) }],
-                [label("원형 메뉴 버튼 투명도"), glassRow, hint("곰을 한 번 누르면 나오는 반원 메뉴 버튼이에요. 투명할수록 뒤 화면이 비쳐요.")],
-                [NSView(), ringPreview],
                 [label("폴더 서랍 바로 열기"),
                  popup(Self.drawerKeys.map(\.title), selected: Self.drawerKeys.firstIndex { $0.id == UserDefaults.standard.string(forKey: "drawerKey") } ?? 0) {
                      UserDefaults.standard.set(Self.drawerKeys[$0].id, forKey: "drawerKey") }],
@@ -1232,28 +757,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 // F26: 싱잉볼은 꺼 둠(원형 메뉴에서도 뺐다) — 소리 크기 설정도 숨긴다
                 [label("보이는 방식"), popup(["곰과 알약", "메뉴 막대만"], selected: App.petsHidden ? 1 : 0) { App.petsHidden = $0 == 1 },
                  hint("메뉴 막대만: 곰을 숨기고 화면 맨 위 메뉴 막대에 할 일 수·다음 일정을 보여 줘요. 기능은 메뉴 막대 아이콘에서 써요.")],
-                [label("펫 움직임 끄기"), check(Pet3DView.still) { Pet3DView.still = $0 }, hint("3D 곰이 가만히 멈춰 CPU를 아껴요")],
-                [label("원형 메뉴 순서"), ClosureButton("처음대로") { UserDefaults.standard.removeObject(forKey: RingOrder.key) },
-                 hint("칸을 0.3초 꾹 눌러 들고 옮길 수 있어요")],
-                [label("알림 디스플레이 보기"), popup(ClockMode.allCases.map(\.title), selected: ClockMode.allCases.firstIndex(of: .current) ?? 0) {
-                    ClockMode.current = ClockMode.allCases[$0] }],
-                [NSView(), hint("곰 발밑 유리 받침대(시계·남은 할 일·다음 일정)를 언제 보일지예요. 갖다대면: 곰에 커서를 올렸을 때만. 곰을 두 번 누르면 받침대가 오늘 카드로 커져요.")],
                 [label("24시간제로 보기"), check(ClockMode.hour24) { ClockMode.hour24 = $0 }],
                 // F26: 작업 구슬은 꺼 둠(머리 위 칩으로 대신): 펫 위에 작업 구슬 설정
                 [label("초까지 보기"), check(ClockMode.showSeconds) { ClockMode.showSeconds = $0 }],
             ])])),
             SettingsTab(id: "pet", title: "펫", symbol: "pawprint", content: SettingsTabs.grid([("이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", [
                 [label("크기"), sizeRow],
-            ] + (AgentFeature.enabled ? [
-                [label("이 펫이 알려 줄 작업"),
-                 popup(Self.alertTools.map(\.1), selected: Self.alertTools.firstIndex { $0.0 == alertTool } ?? 0) { [weak self] in
-                     self?.alertTool = Self.alertTools[$0].0 }],
-            ] : []))])),
-            // F27 피드백: AI 작업 기능은 꺼 둠(코드는 남김)
-            SettingsTab(id: "alerts", title: "작업 알림", symbol: "bell", content: SettingsTabs.grid([(nil, [
-                [label("알림 소리"), check(AlertCard.soundOn) { AlertCard.soundOn = $0 }],
-                [label("Claude Code 연결"), toolButtons[0], hint("내 승인이 필요할 때만 펫이 알려요. 끝남·실패는 받침대의 상태 구슬(곰에 커서를 올리면 보임)과 메뉴 막대 '작업 목록'에서 봐요.")],
-                [label("Codex 연결"), toolButtons[1], hint("내 승인이 필요할 때만 펫이 알려요. 끝남·실패는 곰의 상태 구슬과 메뉴 막대 '작업 목록'에서 봐요.")],
             ])])),
             SettingsTab(id: "keyboard", title: "키보드", symbol: "keyboard", content: SettingsTabs.grid([
                 ("여기서 쳐 보기", [[NSView(), keyTest]]),
@@ -1317,10 +826,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("클립보드 기록"), NSTextField(labelWithString: ClipWatcher.enabled ? HotKey.title() : "꺼짐")],
                 [label("화면 캡처"), NSTextField(labelWithString: Capture.enabled ? CaptureMode.allCases.compactMap { m in m.key.map { m.title + " " + HotKey.title(keyCode: $0.code, modifiers: $0.mods) } }.joined(separator: " · ") : "꺼짐")],
                 [label("창 정리"), NSTextField(labelWithString: SnapController.enabled ? "⌃⌥를 누르고 있으면 도움말" : "꺼짐")],
-                [label("곰"), NSTextField(labelWithString: "한 번 누르기: 원형 메뉴 · 두 번: 오늘 카드 · 오른쪽 클릭: 기능 메뉴")],
+                [label("곰"), NSTextField(labelWithString: "누르기: 오늘 카드 · 오른쪽 클릭: 기능 메뉴")],
             ])])),
         ]
-        let tabView = SettingsTabs(tabs: tabs.filter { AgentFeature.enabled || $0.id != "alerts" })
+        let tabView = SettingsTabs(tabs: tabs)
         let size = tabView.frame.size
         let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: size))
         effect.material = .hudWindow
@@ -1737,7 +1246,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         hoverKeyTimer?.invalidate()
         hoverKeyTimer = nil
         guard drawer == nil else { return }
-        closeRing()
         let store = DrawerStore.shared
         store.pinned = pinned
 
@@ -1917,9 +1425,6 @@ final class App: NSObject {
     private var steamTimer: Timer?
     private var counter: Int
 
-    private let agents = AgentStore()
-    private var server: HookServer?
-
     override init() {
         counter = UserDefaults.standard.integer(forKey: "petCounter")
         super.init()
@@ -1929,16 +1434,6 @@ final class App: NSObject {
         if App.petsHidden { pets.forEach { $0.setVisible(false) } }
         setUpStatusItem()
 
-        // 알림은 그 도구를 받는 펫 중 첫 번째(보이는 펫)가 알린다. 받는 펫이 없으면 첫 번째 펫이 알려 놓치지 않게 한다.
-        // 쉬는 중(F6)에는 끝남·실패를 보류하고, 승인 대기는 싱잉볼 창 한 줄로만 보여 준다(모든 펫 공통).
-        agents.onChange = { [weak self] s in
-            guard let self else { return }
-            let announce = s.map { RestSession.shouldAnnounce(&self.rest, $0) } ?? true
-            if self.rest != nil { self.bowl?.update(waiting: self.agents.waiting) }
-            let target = announce ? s.flatMap { s in self.pets.first { $0.isVisible && $0.accepts(s.tool) } ?? self.pets.first } : nil
-            self.pets.forEach { $0.agentsChanged(s, announce: $0 === target) }
-            self.refreshStatusTitle()
-        }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) {
             [weak self] _ in
             self?.synth.stop()
@@ -1970,9 +1465,6 @@ final class App: NSObject {
         TaskAlerts.shared.onDue = { [weak self] item in self?.pets.first { $0.isVisible }?.taskDue(item) }
         TaskStore.shared.start()   // F24: 켜져 있고 권한이 있을 때만 읽는다(권한 창은 띄우지 않음)
         PerfSampler.shared.update()   // --debug이고 기록이 켜져 있으면 바로 기록 시작
-        for e in HookServer.drainSpool() { agents.apply(e, offline: true) }
-        server = HookServer { [weak self] e in self?.agents.apply(e) }
-        server?.start()
 
         // F8: 자리 비움 감지. 화면 잠금은 비공식 알림(앞으로 바뀌면 잠금 후 브리핑만 빠짐), 잠자기는 공식 알림.
         let dnc = DistributedNotificationCenter.default()
@@ -2005,11 +1497,9 @@ final class App: NSObject {
         counter += 1
         UserDefaults.standard.set(counter, forKey: "petCounter")
         let pet = PetController(id: id, index: index)
-        pet.agents = agents
         pet.onBowl = { [weak self] in self?.openBowl(from: $0) }
         pet.neighbors = { [weak self] in self?.pets ?? [] }
         pets.append(pet)
-        pet.agentsChanged(nil, announce: false)
     }
 
     // MARK: 자리 비움 (F8)
@@ -2036,9 +1526,7 @@ final class App: NSObject {
         if let bowl { bowl.panel.orderFrontRegardless(); return }
         restPet = pet
         let a = pet.anchor
-        let window = BowlWindow(nextTo: a.frame, in: a.visible,
-                                onStop: { [weak self] in self?.endRest() },
-                                onOpenList: { [weak self] in self?.listPet()?.openAgentList() })
+        let window = BowlWindow(nextTo: a.frame, in: a.visible, onStop: { [weak self] in self?.endRest() })
         window.bowl.onStrike = { [weak self] in
             self?.synth.strike()
             self?.restPet?.bowlStruck()
@@ -2048,9 +1536,8 @@ final class App: NSObject {
         pet.follow(window.panel)
         rest = RestSession(start: Date())
         do { try synth.start(); synth.volume = BowlSynth.userVolume } catch { window.showSoundError() }
-        pets.forEach { $0.setResting(true); $0.dismissAlert() }
+        pets.forEach { $0.setResting(true) }
         awayStart("rest")
-        window.update(waiting: agents.waiting)
     }
 
     /// 그만두기·Esc 모두 여기로
@@ -2077,7 +1564,7 @@ final class App: NSObject {
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // 앱 아이콘의 곰 윤곽(흑백 템플릿, 다크 모드에서 자동 반전). 없으면 체크 기호.
-        let logo = GlassButton.resources?.image(forResource: "MenuBarIcon") ?? NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
+        let logo = Resources.bundle?.image(forResource: "MenuBarIcon") ?? NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
         logo?.isTemplate = true
         logo?.size = NSSize(width: 18, height: 18)
         logo?.accessibilityDescription = "Tasky"
@@ -2092,8 +1579,6 @@ final class App: NSObject {
         todayItem = today
         menu.addItem(ClosureMenuItem("빠른 실행") { DispatchQueue.main.async { QuickRunWindow.shared.open() } })
         quickRunItem = menu.items.last
-        // F27: 원형 메뉴에서 빠진 것과 작업 목록(승인 대기 외 작업은 여기서 본다)
-        if AgentFeature.enabled { menu.addItem(ClosureMenuItem("작업 목록") { [weak self] in DispatchQueue.main.async { (self?.pets.first { $0.isVisible } ?? self?.pets.first)?.openAgentList() } }) }
         let away = ClosureMenuItem("그 사이 소식") { [weak self] in DispatchQueue.main.async { self?.pets.first { $0.isVisible }?.openBriefing() } }
         menu.addItem(away)
         briefingItem = away
@@ -2125,13 +1610,6 @@ final class App: NSObject {
         menu.addItem(capture)
         captureItem = capture
         menu.addItem(.separator())
-        let sound = ClosureMenuItem("작업 알림음") {}
-        sound.state = AlertCard.soundOn ? .on : .off
-        sound.handler = { [weak sound] in
-            AlertCard.soundOn.toggle()
-            sound?.state = AlertCard.soundOn ? .on : .off
-        }
-        menu.addItem(sound)
         // 바탕화면에서 펫을 숨겨 두고 메뉴 막대로만 쓸 수 있다(다시 켜도 기억)
         let shown = ClosureMenuItem("펫 보이기") {}
         shown.state = App.petsHidden ? .off : .on
@@ -2146,13 +1624,6 @@ final class App: NSObject {
             self?.refreshStatusTitle()
         }
         menu.addItem(shown)
-        let still = ClosureMenuItem("펫 움직임 끄기 (CPU 절약)") {}
-        still.state = Pet3DView.still ? .on : .off
-        still.handler = { [weak still] in
-            Pet3DView.still.toggle()
-            still?.state = Pet3DView.still ? .on : .off
-        }
-        menu.addItem(still)
         menu.addItem(.separator())
         let settings = ClosureMenuItem("설정…") { [weak self] in self?.pets.first?.openSettingsFromMenu() }
         settings.keyEquivalent = ","
@@ -2182,11 +1653,9 @@ final class App: NSObject {
     func refreshStatusTitle() {
         guard let b = statusItem?.button else { return }
         guard App.petsHidden else { b.title = ""; b.imagePosition = .imageOnly; return }
-        let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn,
-                            states: agents.ordered.filter { $0.state != .done || !$0.seen }.map(\.state), now: Date())
+        let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
         let font = NSFont.menuBarFont(ofSize: 0)
         let t = NSMutableAttributedString(string: g.menuTitle.isEmpty ? "" : " " + g.menuTitle, attributes: [.font: font])
-        for s in g.dots { t.append(NSAttributedString(string: " ●", attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: Glance.color(s), .baselineOffset: 1])) }
         b.attributedTitle = t
         b.imagePosition = t.length == 0 ? .imageOnly : .imageLeading
     }
@@ -2229,7 +1698,7 @@ final class App: NSObject {
 
     /// '오늘 보기 — 할 일 3 · 2:00 치과', 빠른 실행 옆에 지금 단축키. 오늘 카드는 메뉴 막대만일 때만(펫이면 곰을 누르면 된다)
     private func refreshTopMenu() {
-        let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, states: [], now: Date())
+        let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
         todayItem?.title = g.menuTitle.isEmpty ? "오늘 보기" : "오늘 보기 — " + g.menuTitle
         todayItem?.isHidden = !App.petsHidden
         quickRunItem?.title = QuickRun.keyTitle.isEmpty ? "빠른 실행" : "빠른 실행  " + QuickRun.keyTitle

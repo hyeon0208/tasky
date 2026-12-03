@@ -12,14 +12,13 @@ struct Glance: Equatable {
     var next = ""
     /// F28: 오늘 남은 일정 중 `next` 다음 것 개수(받침대 '외 N')
     var moreEvents = 0
-    var dots: [AgentSession.State] = []
     var isEmpty: Bool { !showsTasks && next.isEmpty }   // 작업 상태는 칩이 아니라 곰의 유리 배지로(F26 5차)
     /// F26 H2: 0개면 ✓ 칩을 숨긴다(볼 게 없는 칩이 원형 메뉴 칸을 덮지 않게)
     var showsTasks: Bool { tasks > 0 }
     /// F26 메뉴 막대만: "3 · 2:00 치과" (작업 점은 따로 색으로)
     var menuTitle: String { ((showsTasks ? ["\(tasks)"] : []) + (next.isEmpty ? [] : [next])).joined(separator: " · ") }
 
-    static func make(items: [TaskItem], tasksOn: Bool = false, states: [AgentSession.State], now: Date, calendar: Calendar = .current) -> Glance {
+    static func make(items: [TaskItem], tasksOn: Bool = false, now: Date, calendar: Calendar = .current) -> Glance {
         var g = Glance()
         g.tasksOn = tasksOn
         g.tasks = TaskLogic.pending(items, now: now, calendar: calendar).count
@@ -37,15 +36,7 @@ struct Glance: Equatable {
             let f = DateFormatter(); f.calendar = calendar; f.timeZone = calendar.timeZone; f.dateFormat = "h:mm"
             g.next = "\(f.string(from: d)) \(e.title)"
         }
-        // 급한 순: 내 차례 > 실패 > 끝남(하는 중은 점 없음)
-        func rank(_ s: AgentSession.State) -> Int { s == .waiting ? 0 : s == .failed ? 1 : 2 }
-        let shown = states.filter { $0 != .working }.sorted { rank($0) < rank($1) }
-        g.dots = Array(shown.prefix(3))
         return g
-    }
-
-    static func color(_ s: AgentSession.State) -> NSColor {
-        switch s { case .waiting: .systemOrange; case .failed: .systemRed; case .done: .systemGreen; case .working: .systemBlue }
     }
 }
 
@@ -99,160 +90,6 @@ enum GlanceChips {
                 .draw(at: CGPoint(x: x + 8, y: y + 3))
         }
     }
-}
-
-/// F26 5차: 곰 오른쪽 아래 발치의 AI 작업 배지(6차 P4). 리퀴드 글래스 구 + ✦ 하나(색: 끝남 초록·내 차례 주황·실패 빨강)
-final class AgentBadgeView: NSView {
-    var state: AgentSession.State? { didSet { if state != oldValue { isHidden = state == nil; face.tint = state.map(Glance.color); if state != nil { pop() } } } }
-    /// 뒤 바탕을 흐리게 비추는 진짜 블러(시안의 backdrop-filter). 원 모양으로 잘라 쓴다
-    private let blur = NSVisualEffectView()
-    private let face = GlassFace()
-    override init(frame: NSRect) {
-        super.init(frame: frame); wantsLayer = true; isHidden = true
-        blur.blendingMode = .behindWindow; blur.material = .popover; blur.state = .active
-        blur.appearance = NSAppearance(named: .aqua)   // 알파를 낮추면 블러가 깨질 수 있어 그대로 둔다
-        addSubview(blur); addSubview(face)
-        // 바깥 그림자(시안: 0 4px 14px 어두운 초록 30%)
-        layer?.shadowColor = NSColor(red: 20/255, green: 60/255, blue: 30/255, alpha: 1).cgColor
-        layer?.shadowOpacity = 0.3; layer?.shadowRadius = 7; layer?.shadowOffset = CGSize(width: 0, height: -4)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    /// 구슬을 누르면 그 작업의 터미널로 간다(F26 6차)
-    var onClick: (() -> Void)?
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isHidden, alphaValue > 0, let sv = superview else { return nil }
-        return face.frame.contains(convert(point, from: sv)) ? self : nil
-    }
-    override func mouseDown(with event: NSEvent) {}
-    override func mouseUp(with event: NSEvent) { onClick?() }
-
-    override func layout() {
-        super.layout()
-        let side = min(bounds.width, bounds.height) - 6
-        let ball = CGRect(x: (bounds.width - side) / 2, y: 4, width: side, height: side)
-        blur.frame = ball; face.frame = ball
-        blur.maskImage = NSImage(size: ball.size, flipped: false) { r in NSBezierPath(ovalIn: r).fill(); return true }
-        layer?.shadowPath = CGPath(ellipseIn: ball, transform: nil)
-    }
-
-    /// 생길 때 살짝 부풀었다 돌아온다
-    private func pop() {
-        guard let l = layer else { return }
-        // 레이어 기준점이 왼쪽 아래라, 가운데를 기준으로 커지도록 이동·확대·되돌림을 묶는다
-        let c = CGPoint(x: bounds.midX, y: bounds.midY)
-        func t(_ k: CGFloat) -> CATransform3D {
-            CATransform3DConcat(CATransform3DConcat(CATransform3DMakeTranslation(-c.x, -c.y, 0), CATransform3DMakeScale(k, k, 1)), CATransform3DMakeTranslation(c.x, c.y, 0))
-        }
-        let a = CAKeyframeAnimation(keyPath: "transform")
-        a.values = [0.6, 1.15, 1].map { t($0) }; a.keyTimes = [0, 0.6, 1]; a.duration = 0.35
-        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        l.add(a, forKey: "pop")
-    }
-}
-
-/// 유리 구슬 겉면: 시안 CSS 값 그대로(왼쪽 위 흰빛 75% → 15% → 가장자리 상태 색 55%, 안쪽 위 흰빛·아래 상태 색 고임, 흰 테두리 80%, 흰 ✦)
-private final class GlassFace: NSView {
-    var tint: NSColor? { didSet { needsDisplay = true } }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    /// 안쪽 그림자(CSS inset box-shadow): 구 바깥을 채운 모양의 그림자가 구 안으로 번지게 한다
-    private func innerShadow(_ oval: NSBezierPath, color: NSColor, dy: CGFloat, blur: CGFloat) {
-        NSGraphicsContext.current?.saveGraphicsState()
-        oval.addClip()
-        let sh = NSShadow(); sh.shadowColor = color; sh.shadowBlurRadius = blur; sh.shadowOffset = CGSize(width: 0, height: dy); sh.set()
-        let ring = NSBezierPath(rect: bounds.insetBy(dx: -20, dy: -20)); ring.append(oval); ring.windingRule = .evenOdd
-        NSColor.black.setFill(); ring.fill()
-        NSGraphicsContext.current?.restoreGraphicsState()
-    }
-
-    /// 시안 SVG의 별 두 개(viewBox 24)
-    private func sparkle(in r: CGRect) -> NSBezierPath {
-        let k = r.width / 24
-        func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: r.minX + x * k, y: r.maxY - y * k) }
-        let p = NSBezierPath()
-        for star in [[(12, 2), (14.2, 8.3), (20.5, 10.5), (14.2, 12.7), (12, 19), (9.8, 12.7), (3.5, 10.5), (9.8, 8.3)],
-                     [(19, 15), (19.9, 17.1), (22, 18), (19.9, 18.9), (19, 21), (18.1, 18.9), (16, 18), (18.1, 17.1)]] as [[(CGFloat, CGFloat)]] {
-            p.move(to: pt(star[0].0, star[0].1)); star.dropFirst().forEach { p.line(to: pt($0.0, $0.1)) }; p.close()
-        }
-        return p
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let tint else { return }
-        let oval = NSBezierPath(ovalIn: bounds)
-        NSGradient(colorsAndLocations: (NSColor(white: 1, alpha: 0.75), 0), (NSColor(white: 1, alpha: 0.15), 0.38), (tint.withAlphaComponent(0.55), 1))!
-            .draw(in: oval, relativeCenterPosition: NSPoint(x: -0.4, y: 0.5))
-        innerShadow(oval, color: NSColor(white: 1, alpha: 0.9), dy: -1, blur: 2)      // inset 0 1px 2px 흰빛
-        innerShadow(oval, color: tint.withAlphaComponent(0.45), dy: 3, blur: 6)        // inset 0 -3px 6px 상태 색
-        let rim = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5)); rim.lineWidth = 1
-        NSColor(white: 1, alpha: 0.8).setStroke(); rim.stroke()
-        let side = bounds.width * 22 / 42
-        NSColor.white.setFill()
-        sparkle(in: CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)).fill()
-    }
-}
-
-/// F27 받침대: 곰 발밑 유리 판. 시계(크게) · 할 일 수/다음 일정(작은 두 줄) · 오른쪽 끝 상태 구슬.
-/// 구슬만 누를 수 있고, 커서가 받침대에서 나가면 `onExit`로 알린다(갖다대면 모드에서 숨기기).
-final class StandView: NSView {
-    static let height: CGFloat = 40   // F28 11차 B: 컴팩트 한 줄
-    let orb = AgentBadgeView(frame: .zero)
-    var onExit: () -> Void = {}
-    var onEnter: () -> Void = {}
-    var clock = "" { didSet { if clock != oldValue { clockLabel.stringValue = clock; invalidateIntrinsicContentSize() } } }
-    var glance = Glance() { didSet { if glance != oldValue { refresh() } } }
-    private let glass = makeGlass(cornerRadius: StandView.height / 2, frame: .zero)
-    private let clockLabel = NSTextField(labelWithString: "")
-    private let taskLabel = NSTextField(labelWithString: "")
-    private let nextLabel = NSTextField(labelWithString: "")
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        appearance = NSAppearance(named: .darkAqua)
-        addSubview(glass)
-        clockLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .heavy); clockLabel.textColor = .white
-        taskLabel.font = .systemFont(ofSize: 11, weight: .semibold); taskLabel.textColor = NSColor(red: 0.54, green: 0.71, blue: 1, alpha: 1)
-        nextLabel.font = .systemFont(ofSize: 12, weight: .semibold); nextLabel.textColor = NSColor(red: 1, green: 0.82, blue: 0.54, alpha: 1)
-        for l in [taskLabel, nextLabel] { l.lineBreakMode = .byTruncatingTail }
-        [clockLabel, taskLabel, nextLabel, orb].forEach(addSubview)
-        orb.wantsLayer = true
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func width(_ l: NSTextField) -> CGFloat { ceil((l.stringValue as NSString).size(withAttributes: [.font: l.font!]).width) + 6 }
-    private func part(_ l: NSTextField) -> CGFloat { l.stringValue.isEmpty ? 0 : min(170, width(l)) + 10 }
-    override var fittingSize: NSSize {
-        NSSize(width: 14 + width(clockLabel) + part(taskLabel) + part(nextLabel) + (orb.state == nil ? 10 : 36), height: Self.height)
-    }
-
-    private func refresh() {
-        // 한 줄: 시계 · 할 일 N · 다음 일정(외 N)
-        taskLabel.stringValue = glance.showsTasks ? "할 일 \(glance.tasks)" : ""
-        nextLabel.stringValue = glance.next.isEmpty ? (glance.tasksOn && !glance.showsTasks ? "오늘 일정 없음" : "") : glance.next + (glance.moreEvents > 0 ? " 외 \(glance.moreEvents)" : "")
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        glass.frame = bounds
-        let c = CGSize(width: width(clockLabel), height: clockLabel.intrinsicContentSize.height)
-        clockLabel.frame = CGRect(x: 14, y: (bounds.height - c.height) / 2, width: c.width, height: c.height)
-        var x = clockLabel.frame.maxX + 10
-        for l in [taskLabel, nextLabel] where !l.stringValue.isEmpty {
-            l.frame = CGRect(x: x, y: (bounds.height - 16) / 2, width: min(170, width(l)), height: 16)
-            x += part(l)
-        }
-        orb.frame = CGRect(x: bounds.maxX - 34, y: (bounds.height - 28) / 2 - 2, width: 28, height: 28)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { orb.hitTest(point) ?? (bounds.contains(convert(point, from: superview)) ? self : nil) }
-    override func mouseEntered(with event: NSEvent) { onEnter() }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
-    }
-    override func mouseExited(with event: NSEvent) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.onExit() } }
 }
 
 /// 오늘 카드: 곰을 한 번 누르면 옆에 뜬다. 할 일·입력·다음 일정. (작업 알림은 원형 메뉴 '작업 목록'에서)
@@ -334,11 +171,6 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
         return s
     }
 
-    /// F27: AI 작업 덩어리 줄(이름·상태 글·색). 여는 쪽(펫)이 정한다
-    var agentRows: () -> [(String, String, NSColor)] = { [] }
-    var showsAgents = true
-    var onOpenAgents: () -> Void = {}
-
     /// F28: 줄에 커서를 올리면 오른쪽 끝에 휴지통(바꿀 수 없는 캘린더는 없음). 누르면 4초 되돌리기 뒤 지움
     private func trashRow(_ content: NSView, _ item: TaskItem) -> NSView {
         guard item.ref?.calendar.allowsContentModifications == true else { return content }
@@ -412,17 +244,6 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
             top.append(box([label("할 일·일정을 켜면 여기에 보여요", size: 13, color: .secondaryLabelColor),
                             ClosureButton("설정 열기") { [weak self] in self?.close(); self?.onOpenSettings() }]))
         }
-        // AI 작업
-        let agents = showsAgents ? agentRows() : []
-        var agRows: [NSView] = agents.prefix(3).map { a in
-            let dot = NSTextField(labelWithString: "●"); dot.font = .systemFont(ofSize: 10); dot.textColor = a.2
-            let row = NSStackView(views: [dot, label(a.0, size: 13, weight: .semibold), label(a.1, size: 12, color: .secondaryLabelColor)])
-            row.spacing = 6
-            return row
-        }
-        if agRows.isEmpty { agRows = [label("진행 중인 작업이 없어요", size: 12, color: .secondaryLabelColor)] }
-        if showsAgents { top.append(block("AI 작업", NSColor(red: 0.53, green: 0.94, blue: 0.67, alpha: 1), agRows) { [weak self] in self?.close(); self?.onOpenAgents() }) }
-
         input.isHidden = !TaskStore.anyOn
         if !footer.isEmpty {
             let buttons: [NSView] = footer.map { f in
@@ -627,99 +448,4 @@ final class ClickRow: NSStackView {
     var onClick: () -> Void = {}
     override func mouseUp(with event: NSEvent) { if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() } }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-}
-
-/// F28 11차 B: 받침대에 커서를 올리면 아래에 붙는 오늘 남은 일정 목록(누르면 고치기)
-final class StandEvents {
-    private(set) var panel: FloatingPanel?
-    /// 시안 A(2026-11-06): 할 일(파랑 제목) 위, 구분선, 일정(노랑 제목) 아래. 각각 4줄까지.
-    /// 할 일 ○를 누르면 ✓·취소선으로 바뀌고 1초 뒤 완료(그 사이 다시 누르면 되돌림)
-    func show(_ events: [TaskItem], todos: [TaskItem] = [], below stand: CGRect, parent: NSWindow?, onLeave: @escaping () -> Void) {
-        hide()
-        let todoRows = Array(todos.prefix(4)), eventRows = Array(events.prefix(4))
-        guard !todoRows.isEmpty || !eventRows.isEmpty else { return }
-        let blue = NSColor(red: 0.54, green: 0.71, blue: 1, alpha: 1), yellow = NSColor(red: 1, green: 0.82, blue: 0.54, alpha: 1)
-        let rowH: CGFloat = 28, headH: CGFloat = 22, gap: CGFloat = 13, w = max(200, stand.width)
-        func blockH(_ n: Int) -> CGFloat { n == 0 ? 0 : headH + CGFloat(n) * rowH }
-        let h = 12 + blockH(todoRows.count) + blockH(eventRows.count) + (todoRows.isEmpty || eventRows.isEmpty ? 0 : gap)
-        let p = FloatingPanel(size: CGSize(width: w, height: h))
-        p.appearance = NSAppearance(named: .darkAqua)
-        p.setFrame(CGRect(x: stand.midX - w / 2, y: stand.minY - h - 4, width: w, height: h), display: false)
-        let root = TrackingView(frame: CGRect(origin: .zero, size: p.frame.size))
-        root.onExit = onLeave
-        root.addSubview(makeGlass(cornerRadius: 14, frame: root.bounds))
-        var y = h - 6   // 위에서부터 내려온다
-        func head(_ text: String, _ color: NSColor) {
-            let l = NSTextField(labelWithString: text)
-            l.font = .systemFont(ofSize: 11, weight: .bold); l.textColor = color
-            y -= headH
-            l.frame = CGRect(x: 14, y: y + 3, width: w - 28, height: 15)
-            root.addSubview(l)
-        }
-        func titleLabel(_ text: String) -> NSTextField {
-            let t = NSTextField(labelWithString: text)
-            t.font = .systemFont(ofSize: 12, weight: .semibold); t.textColor = .white; t.lineBreakMode = .byTruncatingTail
-            return t
-        }
-        if !todoRows.isEmpty {
-            head("할 일 \(todos.count)", blue)
-            for item in todoRows {
-                y -= rowH
-                let title = titleLabel(item.title)
-                let row = ClickRow(views: [title])
-                row.frame = CGRect(x: 40, y: y + 5, width: w - 54, height: 18)
-                row.toolTip = "눌러서 고치기"
-                row.onClick = { [weak row] in if let row { TaskWindow.shared.edit(item, from: row) } }
-                let check = CheckCircle(color: blue) { [weak title] done in
-                    title?.attributedStringValue = NSAttributedString(string: item.title, attributes: [
-                        .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                        .foregroundColor: done ? NSColor.white.withAlphaComponent(0.45) : NSColor.white,
-                        .strikethroughStyle: done ? NSUnderlineStyle.single.rawValue : 0])
-                } commit: { TaskStore.shared.complete(item) }
-                check.frame = CGRect(x: 12, y: y + 3, width: 22, height: 22)
-                root.addSubview(check); root.addSubview(row)
-            }
-        }
-        if !todoRows.isEmpty, !eventRows.isEmpty {
-            let line = NSBox(frame: CGRect(x: 14, y: y - gap / 2, width: w - 28, height: 1))
-            line.boxType = .custom; line.borderWidth = 0; line.fillColor = NSColor.white.withAlphaComponent(0.12)
-            root.addSubview(line)
-            y -= gap
-        }
-        if !eventRows.isEmpty {
-            head("일정 \(events.count)", yellow)
-            let f = DateFormatter(); f.dateFormat = "H:mm"
-            for e in eventRows {
-                y -= rowH
-                let d = e.date ?? Date()
-                let mins = Int(d.timeIntervalSinceNow / 60)
-                let time = NSTextField(labelWithString: f.string(from: d))
-                time.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold); time.textColor = yellow
-                let row = ClickRow(views: [time, titleLabel(e.title + (mins >= 0 && mins < 60 ? " · \(mins)분 뒤" : ""))]); row.spacing = 10
-                row.frame = CGRect(x: 14, y: y + 5, width: w - 28, height: 18)
-                let editable = e.ref?.calendar.allowsContentModifications == true
-                row.toolTip = editable ? "눌러서 고치기" : "이 캘린더는 고칠 수 없어요"
-                row.onClick = { [weak row] in
-                    guard let row, editable else { NSSound.beep(); return }
-                    TaskWindow.shared.edit(e, from: row)
-                }
-                root.addSubview(row)
-            }
-        }
-        p.contentView = root
-        p.orderFrontRegardless()
-        parent?.addChildWindow(p, ordered: .above)
-        panel = p
-    }
-    func hide() { panel?.parent?.removeChildWindow(panel!); panel?.orderOut(nil); panel = nil }
-}
-
-final class TrackingView: NSView {
-    var onExit: () -> Void = {}
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
-    }
-    override func mouseExited(with event: NSEvent) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.onExit() } }
 }

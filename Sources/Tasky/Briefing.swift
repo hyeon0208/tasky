@@ -5,21 +5,10 @@ import AppKit
 /// 자리를 비운 사이 일을 모은다(펫마다 하나, 화면과 상관없는 로직).
 struct Briefing {
     enum Item {
-        case agent(AgentSession)
         case conversion(Date, [URL])
 
-        /// 묶음 순서: 승인 대기 → 실패 → 끝남 → 변환
-        var group: Int {
-            switch self {
-            case .agent(let s): s.state == .waiting ? 0 : s.state == .failed ? 1 : 2
-            case .conversion: 3
-            }
-        }
         var date: Date {
-            switch self {
-            case .agent(let s): s.updated
-            case .conversion(let d, _): d
-            }
+            switch self { case .conversion(let d, _): d }
         }
     }
 
@@ -32,27 +21,17 @@ struct Briefing {
     }
 
     /// 돌아옴. 비운 적이 없으면 아무것도 하지 않는다(잠금 해제와 깨어나기가 연달아 와도 한 번만).
-    /// 승인 대기는 떠나기 전부터 기다리던 것도 넣고, 실패·끝남·변환은 비운 뒤 생긴 것만 넣는다. 새로 더한 개수를 돌려준다.
+    /// 비운 뒤 끝난 변환만 넣는다. 새로 더한 개수를 돌려준다. (F34: AI 작업 소식은 뺐다)
     @discardableResult
-    mutating func collect(sessions: [AgentSession], conversions: [(Date, [URL])]) -> Int {
+    mutating func collect(conversions: [(Date, [URL])]) -> Int {
         guard let since = awaySince else { return 0 }
         awaySince = nil
         var added = 0
-        for s in sessions {
-            let fresh = s.state == .waiting || ((s.state == .failed || s.state == .done) && s.updated >= since)
-            guard fresh else { continue }
-            if let i = items.firstIndex(where: { if case .agent(let o) = $0 { o.id == s.id } else { false } }) {
-                items[i] = .agent(s)            // 같은 세션은 최신 상태 하나
-            } else {
-                items.append(.agent(s))
-                added += 1
-            }
-        }
         for (date, urls) in conversions where date >= since && !urls.isEmpty {
             items.append(.conversion(date, urls))
             added += 1
         }
-        items.sort { $0.group != $1.group ? $0.group < $1.group : $0.date > $1.date }
+        items.sort { $0.date > $1.date }
         return added
     }
 
@@ -68,7 +47,6 @@ struct Briefing {
 extension Briefing.Item {
     var key: String {
         switch self {
-        case .agent(let s): "a:\(s.id)"
         case .conversion(let d, let u): "c:\(d.timeIntervalSince1970):\(u.first?.path ?? "")"
         }
     }
@@ -113,16 +91,11 @@ final class BriefingWindow {
         stack.alignment = .leading
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
-        let titles = ["승인을 기다리는 작업", "실패한 작업", "끝난 작업", "변환 결과"]
-        var lastGroup = -1
+        let h = NSTextField(labelWithString: "변환 결과")
+        h.font = .systemFont(ofSize: 12, weight: .semibold)
+        h.textColor = .secondaryLabelColor
+        stack.addArrangedSubview(h)
         for item in items {
-            if item.group != lastGroup {
-                lastGroup = item.group
-                let h = NSTextField(labelWithString: titles[item.group])
-                h.font = .systemFont(ofSize: 12, weight: .semibold)
-                h.textColor = .secondaryLabelColor
-                stack.addArrangedSubview(h)
-            }
             stack.addArrangedSubview(Self.row(item, width: size.width - 40))
         }
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 44, width: size.width, height: size.height - 44))
@@ -157,28 +130,6 @@ final class BriefingWindow {
     private static func row(_ item: Briefing.Item, width: CGFloat) -> NSView {
         var views: [NSView] = []
         switch item {
-        case .agent(let s):
-            let title = NSTextField(labelWithString: s.name)
-            title.font = .systemFont(ofSize: 13, weight: .semibold)
-            title.lineBreakMode = .byTruncatingMiddle
-            let ago = RelativeDateTimeFormatter().localizedString(for: s.updated, relativeTo: Date())
-            let status = NSTextField(labelWithString: "\(s.state.label) · \(ago)")
-            status.font = .systemFont(ofSize: 11)
-            status.textColor = .secondaryLabelColor
-            let head = NSStackView(views: [s.badge(size: 20), title])
-            head.spacing = 8
-            views += [head, status]
-            if s.state == .done, let summary = s.summary, !summary.isEmpty {
-                let text = NSTextField(wrappingLabelWithString: summary)   // 에이전트 글은 평문으로만
-                text.font = .systemFont(ofSize: 12)
-                text.maximumNumberOfLines = 3
-                text.preferredMaxLayoutWidth = width
-                text.isSelectable = false
-                views.append(text)
-            }
-            if let app = s.app, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
-                views.append(ClosureButton("터미널로 가기") { NSWorkspace.shared.openApplication(at: url, configuration: .init()) })
-            }
         case .conversion(let date, let urls):
             let names = urls.map(\.lastPathComponent)
             let title = NSTextField(labelWithString: names.count == 1 ? names[0] : "\(names[0]) 외 \(names.count - 1)개")

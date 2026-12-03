@@ -3,33 +3,10 @@ import AVFoundation
 
 // F6 싱잉볼 쉼. 근거: intent/F6-싱잉볼/{intent,spec,plan}.md
 
-/// 쉼 한 번: 알림 보류 규칙 (화면과 상관없는 로직)
-/// 시간 제한 없음: 그릇을 두드려야 소리가 나므로 사용자가 그만둘 때까지 이어진다.
+/// 쉼 한 번. 시간 제한 없음: 그릇을 두드려야 소리가 나므로 사용자가 그만둘 때까지 이어진다.
+/// (F34: AI 작업 알림 보류는 알림과 함께 뺐다)
 struct RestSession {
     let start: Date
-    /// 보류한 알림(세션 ID, 중복 없음)
-    private(set) var held: [String] = []
-
-    enum Route { case hold, small, none }
-    /// 쉬는 동안 알림 처리: 끝남·실패는 보류, 승인 대기는 소리 없이 작게, 일하는 중은 알림 없음
-    static func route(_ state: AgentSession.State) -> Route {
-        switch state {
-        case .done, .failed: .hold
-        case .waiting: .small
-        case .working: .none
-        }
-    }
-
-    /// 알림을 띄울지 결정한다. 쉬는 중이 아니면 항상 띄우고, 쉬는 중이면 띄우지 않으며 끝남·실패는 보류한다.
-    static func shouldAnnounce(_ rest: inout RestSession?, _ s: AgentSession) -> Bool {
-        guard rest != nil else { return true }
-        if route(s.state) == .hold { rest?.hold(s.id) }
-        return false
-    }
-
-    mutating func hold(_ sessionID: String) {
-        if !held.contains(sessionID) { held.append(sessionID) }
-    }
 }
 
 /// 싱잉볼 소리 합성. 녹음 음원 없이 비정수배 배음과 맥놀이로 만든다.
@@ -265,11 +242,10 @@ final class BowlWindow {
     let panel: FloatingPanel
     let bowl = BowlView(frame: CGRect(x: 30, y: 74, width: 180, height: 180))
     private let stopButton: ClosureButton
-    private let waitingButton = ClosureButton("") {}
     private let title = NSTextField(labelWithString: "클릭하거나 테두리를 따라 돌려요")
 
     /// 창을 열면 바로 쉼이 시작된다(시간 제한 없음). 그만두기·Esc로 끝낸다.
-    init(nextTo petFrame: CGRect, in v: CGRect, onStop: @escaping () -> Void, onOpenList: @escaping () -> Void) {
+    init(nextTo petFrame: CGRect, in v: CGRect, onStop: @escaping () -> Void) {
         let size = CGSize(width: 240, height: 290)
         let shown = petFrame.intersection(v).isNull ? petFrame : petFrame.intersection(v)
         var x = shown.midX > v.midX ? shown.minX - size.width - 8 : shown.maxX + 8
@@ -298,13 +274,6 @@ final class BowlWindow {
         stopButton.frame = CGRect(x: size.width / 2 - 50, y: 30, width: 100, height: 26)
         effect.addSubview(stopButton)
 
-        waitingButton.isBordered = false
-        waitingButton.font = .systemFont(ofSize: 11)
-        waitingButton.contentTintColor = .secondaryLabelColor
-        waitingButton.handler = onOpenList
-        waitingButton.frame = CGRect(x: 8, y: 6, width: size.width - 16, height: 18)
-        waitingButton.isHidden = true
-        effect.addSubview(waitingButton)
 
         bowl.onEscape = onStop
         panel.contentView = effect
@@ -314,10 +283,6 @@ final class BowlWindow {
 
     func showSoundError() { title.stringValue = "소리를 낼 수 없어요 (출력 장치 확인)" }
 
-    func update(waiting: Int) {
-        waitingButton.title = "승인을 기다리는 작업 \(waiting)"
-        waitingButton.isHidden = waiting == 0
-    }
 
     func close() { panel.orderOut(nil) }
 }
