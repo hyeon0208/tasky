@@ -70,7 +70,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private var drawerContent: DrawerController?
     private var hoverKeyTimer: Timer?
 
-    private var dock: Dock = .free
+    private var spot: Spot = .free
     private var origin: CGPoint = .zero      // 자유 상태 위치(붙었을 때는 가장자리를 따라가는 좌표로 씀)
     private var screenID: Int?
     private var hoverWork: DispatchWorkItem?
@@ -97,14 +97,18 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         pet.orderFrontRegardless()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.place(animated: true) }
+        // F34: 독이 숨거나 올라오면 Dock 자리 펫이 따라 움직인다
+        NotificationCenter.default.addObserver(forName: DockWatch.changed, object: nil, queue: .main) { [weak self] _ in
+            if self?.spot == .dock { self?.place(animated: true) }
+        }
         NotificationCenter.default.addObserver(forName: TaskStore.changedNote, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            if self.dock.isDocked, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
+            if self.spot.hasPill, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
         }
         // F26: 칩의 '다음 일정'·남은 수는 시간이 지나면 바뀐다(1분마다 다시 그림)
         chipTimer = Ticker.every("칩 시간 갱신", 60) { [weak self] _ in
             guard let self else { return }
-            if self.dock.isDocked, !self.hovering { self.place(animated: true) }
+            if self.spot.hasPill, !self.hovering { self.place(animated: true) }
         }
         lifeTimers = [
             Ticker.every("졸 시간인지 보기", 30) { [weak self] _ in
@@ -126,7 +130,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     var isVisible: Bool { pet.isVisible }
-    var isDocked: Bool { dock.isDocked }
+    var isDocked: Bool { spot.isDocked }
 
     // MARK: 위치
 
@@ -137,20 +141,30 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func place(animated: Bool, out: CGFloat = 0) {
         var f: CGRect
-        if dock.isDocked {   // F20: 붙으면 펫 창이 알약이 된다. 호버(out)·새 알림이면 펼침
+        if spot.hasPill {   // F20: 위·좌·우 가장자리면 펫 창이 알약이 된다. 호버(out)·새 알림이면 펼침
             let expanded = out > 0 || alertOpen
             petView.island = islandContent(expanded: expanded)
             let c = CGPoint(x: origin.x + petSize.width / 2, y: origin.y + petSize.height / 2)
-            f = Geometry.islandFrame(dock: dock, expanded: expanded, center: c, in: screen.visibleFrame, chips: GlanceChips.width(glance))
+            f = Geometry.islandFrame(spot: spot, expanded: expanded, center: c, in: screen.visibleFrame, chips: GlanceChips.width(glance))
+        } else if spot == .dock {   // F34: 독 뒤에서 빼꼼 그림, 자동 가리기로 숨으면 화면 아래 끝에서 빼꼼
+            petView.island = nil
+            petView.peeking = petView.character?.files[.peek] != nil
+            f = Geometry.dockFrame(size: petSize, x: origin.x, full: screen.frame, dockTop: DockWatch.top(of: screen),
+                                   hidden: DockWatch.info.autohide && !DockWatch.info.shown, out: out, peek: petView.peeking, body: petView.bodyUnit)
         } else {
             petView.island = nil
-            f = Geometry.frame(size: petSize, origin: origin, dock: dock, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
+            f = Geometry.frame(size: petSize, origin: origin, spot: spot, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
         }
-        petView.mirrored = dock.mirrored
+        if spot != .dock { petView.peeking = false }
+        petView.mirrored = spot.mirrored
+        let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
+        petView.clipBelow = spot == .dock && !hiddenDock ? max(0, DockWatch.top(of: screen) - f.minY) : 0
+        pet.level = spot == .dock ? DockWatch.behindLevel : .floating
+        DockWatch.setNeeded(neighbors().contains { $0.spot == .dock } || spot == .dock)
         f = pet.backingAlignedRect(f, options: .alignAllEdgesNearest)   // F34: 화면 픽셀에 맞춰 흐림 방지
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup {
-                $0.duration = dock.isDocked ? 0.2 : 0.22
+                $0.duration = spot.hasPill ? 0.2 : 0.22
                 $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 pet.animator().setFrame(f, display: true)
             }
@@ -166,7 +180,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     /// 알약 내용: 시계, 할 일 요약 (F34: 작업 색 점은 AI 작업 알림과 함께 뺐다)
     private func islandContent(expanded: Bool) -> PetView.Island {
-        var i = PetView.Island(vertical: dock != .bottom && dock != .top, expanded: expanded,
+        var i = PetView.Island(vertical: spot != .top, expanded: expanded,
                                clock: ClockMode.text(Date(), seconds: false), border: alertBorder)
         i.glance = glance
         i.dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -183,11 +197,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             stopMoving()   // 던지기·걷기 중에 잡으면 그 자리에서 멈춘다
             tossID += 1
             petView.react(.drag)
-            if dock.isDocked {   // 알약을 잡으면 보통 펫 크기로 돌아와 커서 아래에 온다
+            if spot.isDocked {   // 알약을 잡으면 보통 펫 크기로 돌아와 커서 아래에 온다
                 TodayCard.shared.close()   // 알약 기준으로 놓인 카드는 닫는다
-                dock = .free
+                spot = .free
                 hoverWork?.cancel()
                 petView.island = nil
+                petView.clipBelow = 0
+                petView.peeking = false
                 let m = NSEvent.mouseLocation, s = petSize
                 stopMoving()   // 펼침 애니메이션이 돌고 있으면 멈춘다
                 pet.setFrame(CGRect(x: m.x - s.width / 2, y: m.y - s.height / 2, width: s.width, height: s.height), display: true)
@@ -239,7 +255,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let mouse = NSEvent.mouseLocation
         let s = NSScreen.screens.first { $0.frame.contains(mouse) } ?? screen
         screenID = s.number
-        dock = Geometry.dock(for: bodyFrame, in: s.visibleFrame)
+        spot = Geometry.spot(for: bodyFrame, in: s.visibleFrame, full: s.frame, dockBottom: DockWatch.info.bottom)
         origin = pet.frame.origin
         place(animated: true)
         save()
@@ -277,7 +293,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 self.openDrawer(pinned: false)
             }
         }
-        guard dock.isDocked, drawer == nil else { return }
+        guard spot.hasPill, drawer == nil else { return }
         if inside { alertBorder = nil }
         if inside {
             let work = DispatchWorkItem { [weak self] in self?.place(animated: true, out: 1) }
@@ -293,7 +309,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 커서가 알약 밖으로 나갈 때까지 0.25초마다 보고 접는다(다시 들어온 신호가 오면 취소됨)
     private func collapseWhenOutside() {
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.dock.isDocked, self.drawer == nil else { return }
+            guard let self, self.spot.hasPill, self.drawer == nil else { return }
             if self.pet.frame.contains(NSEvent.mouseLocation) { self.collapseWhenOutside(); return }
             self.place(animated: true)
         }
@@ -302,13 +318,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     func togglePeek() {
-        if dock.isDocked {
-            dock = .free
+        if spot.isDocked {
+            spot = .free
             let v = screen.visibleFrame
             origin = CGPoint(x: min(pet.frame.minX, v.maxX - petSize.width - 40),
                              y: max(pet.frame.minY, v.minY + 40))
         } else {
-            dock = pet.frame.midX > screen.visibleFrame.midX ? .bottomRight : .bottomLeft
+            spot = .dock
         }
         place(animated: true)
         save()
@@ -429,7 +445,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         TodayCard.shared.footer = [("설정", { [weak self] in self?.openSettings() })]
         if TodayCard.shared.isOpen { TodayCard.shared.close(); return }
         TodayCard.shared.onClose = {}
-        TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: dock == .free, parent: pet, growFrom: nil)
+        TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet, growFrom: nil)
     }
 
     /// 원형 메뉴 아이콘 크림색 한 색(media/design/tasky/ring-colors, 2026-11-06)
@@ -459,7 +475,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         touched()
         stopMoving()
         closeDrawer()
-        if dock.isDocked { place(animated: true, out: 1) }
+        if spot.isDocked, spot != .menuBar { place(animated: true, out: 1) }
         // 서랍 키를 누른 채 오면 변환 대신 서랍(끌던 파일을 서랍 폴더에 놓을 수 있게)
         if NSEvent.modifierFlags.contains(drawerKey) { wheel.close(); openDrawer(pinned: false); return }
         // F27: 원형 변환 — 곰 위에 둥근 칸
@@ -845,14 +861,14 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
         let v = (pet.isVisible ? screen : NSScreen.main ?? screen).visibleFrame
         // 알약은 접힌 크기 기준(펼친 채 열어도 접히면 붙어 있게)
-        let petFrame = dock.isDocked ? Geometry.islandFrame(dock: dock, expanded: false, center: CGPoint(x: pet.frame.midX, y: pet.frame.midY), in: v) : pet.frame
+        let petFrame = spot.hasPill ? Geometry.islandFrame(spot: spot, expanded: false, center: CGPoint(x: pet.frame.midX, y: pet.frame.midY), in: v) : pet.frame
         let shown = petFrame.intersection(v).isNull ? petFrame : petFrame.intersection(v)
         // 펫 위, 안 되면 아래, 둘 다 넘치면 화면 가운데. 옆에 붙은 알약은 알약 옆에(알약이 설정 창을 가리지 않게)
         var x = min(max(shown.midX - size.width / 2, v.minX + 8), v.maxX - size.width - 8)
         var y = shown.maxY + 8 + size.height <= v.maxY ? shown.maxY + 8
             : shown.minY - size.height - 8 >= v.minY ? shown.minY - size.height - 8 : v.midY - size.height / 2
-        if dock.isDocked && dock != .top && dock != .bottom {
-            x = dock.mirrored ? shown.maxX + 8 : shown.minX - size.width - 8
+        if spot.hasPill && spot != .top {
+            x = spot.mirrored ? shown.maxX + 8 : shown.minX - size.width - 8
             y = min(max(shown.midY - size.height / 2, v.minY + 8), v.maxY - size.height - 8)
         }
         let origin = pet.isVisible ? CGPoint(x: x, y: y) : CGPoint(x: v.midX - size.width / 2, y: v.midY - size.height / 2)   // 펫이 숨어 있으면 화면 가운데
@@ -1269,8 +1285,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let growsLeft = c.x > v.midX
         var x = growsLeft ? shown.minX - size.width - 8 : shown.maxX + 8
         var y = min(max(c.y - size.height / 2, v.minY + 8), v.maxY - size.height - 8)
-        if dock == .top {   // 위(노치) 알약: 접힌 알약 바로 아래, 가운데 맞춤
-            let pill = Geometry.islandFrame(dock: .top, expanded: false, center: c, in: v)
+        if spot == .top {   // 위(노치) 알약: 접힌 알약 바로 아래, 가운데 맞춤
+            let pill = Geometry.islandFrame(spot: .top, expanded: false, center: c, in: v)
             x = pill.midX - size.width / 2
             y = max(pill.minY - size.height - 8, v.minY + 8)
         }
@@ -1352,7 +1368,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         drawer?.orderOut(nil)
         drawer = nil
         drawerContent = nil
-        if dock.isDocked, !pet.frame.contains(NSEvent.mouseLocation) { place(animated: true) }
+        if spot.hasPill, !pet.frame.contains(NSEvent.mouseLocation) { place(animated: true) }
     }
 
     // MARK: 말풍선
@@ -1392,7 +1408,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func save() {
         let d = UserDefaults.standard
-        d.set(dock.rawValue, forKey: key("dock"))
+        d.set(spot.rawValue, forKey: key("dock"))
         d.set(origin.x, forKey: key("originX"))
         d.set(origin.y, forKey: key("originY"))
         d.set(screenID, forKey: key("screen"))
@@ -1400,13 +1416,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func restore(index: Int) {
         let d = UserDefaults.standard
-        if let raw = d.string(forKey: key("dock")), let saved = Dock(rawValue: raw) {
-            dock = saved
+        if let raw = d.string(forKey: key("dock")), let saved = Spot(saved: raw) {
+            spot = saved
             origin = CGPoint(x: d.double(forKey: key("originX")), y: d.double(forKey: key("originY")))
             screenID = d.object(forKey: key("screen")) as? Int
         } else {
-            // 처음에는 화면 정중앙. 여러 마리면 겹치지 않게 조금씩 비켜 선다.
-            dock = .free
+            // F34 처음 자리 = Dock(사용자 결정 Q4), 가운데에서 여러 마리면 조금씩 비켜 선다.
+            spot = index == 0 ? .dock : .free
             let v = screen.visibleFrame
             let shift = CGFloat(index % 6) * 40
             origin = CGPoint(x: v.midX - petSize.width / 2 + shift, y: v.midY - petSize.height / 2 - shift)

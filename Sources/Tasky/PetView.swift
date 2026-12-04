@@ -43,6 +43,21 @@ final class PetView: NSView {
     /// 정사각 창(캐릭터 그림·3D)인지, 120×84 콩깍지인지
     var isSquare: Bool { character?.resolve(.idle) != nil }
     var mirrored = false { didSet { needsDisplay = true } }
+    /// F34 Dock 자리: 쉬는 동안 빼꼼 그림(머리와 앞발만)을 쓴다
+    var peeking = false { didSet { if peeking != oldValue { show() } } }
+    /// F34 Dock 자리: 창 아래에서 이만큼(pt)은 그리지 않는다. 독은 반투명이라 뒤에 두기만 하면 몸이 비쳐 보여서, 독 윗선 아래를 잘라 낸다
+    var clipBelow: CGFloat = 0 {
+        didSet {
+            guard clipBelow != oldValue, let layer else { return }
+            guard clipBelow > 0 else { layer.mask = nil; return }
+            let m = layer.mask ?? CALayer()
+            m.backgroundColor = NSColor.black.cgColor
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            m.frame = CGRect(x: 0, y: clipBelow, width: bounds.width, height: max(0, bounds.height - clipBelow))
+            CATransaction.commit()
+            layer.mask = m
+        }
+    }
 
     /// F20 빼꼼 아일랜드: 붙었을 때 펫 창이 되는 알약의 내용. nil이면 보통 펫.
     struct Island: Equatable {
@@ -453,7 +468,7 @@ extension PetView {
     var bodyUnit: CGRect {
         if island != nil { return CGRect(x: 0, y: 0, width: 1, height: 1) }   // 알약 전체가 몸
         guard let character, character.resolve(.idle) != nil else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
-        let b = character.bodyRect.offsetBy(dx: 0, dy: -Self.floor)
+        let b = character.bodyRect(peeking ? .peek : .idle).offsetBy(dx: 0, dy: -Self.floor)
         return b.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
@@ -484,7 +499,7 @@ extension PetView {
     private func show() {
         let s = transient ?? base
         let r = Reaction.of(s)
-        setFace(r.pose)
+        setFace(peeking && transient == nil && (r.pose == .idle || r.pose == .sleep) ? .peek : r.pose)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let flip = (s == .walk && walkingRight) || r.motion == .turn
@@ -511,7 +526,7 @@ extension PetView {
         lookTimer?.invalidate()
         lookTimer = nil
         looking = 0
-        guard transient == nil, base == .idle, island == nil,
+        guard transient == nil, base == .idle, island == nil, !peeking,
               character?.files[.lookleft] != nil || character?.files[.lookright] != nil else { return }
         lookTimer = Ticker.every("커서 쪽 보기", 0.25) { [weak self] _ in
             guard let self, let w = self.window, self.transient == nil, self.base == .idle else { return }
@@ -525,7 +540,7 @@ extension PetView {
     /// 대기 중 3~8초마다 0.15초 눈 감기
     private func scheduleBlink() {
         blinkTimer?.invalidate()
-        guard transient == nil, base == .idle, character?.files[.blink] != nil else { return }
+        guard transient == nil, base == .idle, !peeking, character?.files[.blink] != nil else { return }
         blinkTimer = Ticker.once("눈 깜빡이기", .random(in: 3...8)) { [weak self] _ in
             guard let self, self.transient == nil, self.base == .idle else { return }
             self.setFace(.blink)

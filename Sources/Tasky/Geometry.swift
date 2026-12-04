@@ -1,36 +1,63 @@
 import AppKit
 
-/// 펫이 화면 어디에 붙어 있는지. 위쪽은 메뉴 막대 바로 아래(F20).
-enum Dock: String {
-    case free, left, right, bottom, bottomLeft, bottomRight, top
+/// F34 자리: 캐릭터가 붙는 곳(GLOSSARY). free = 바탕화면 펫(펫 모드).
+/// dock = macOS 독 뒤에서 빼꼼, menuBar = 메뉴 막대 바로 아래에 매달림, top·left·right = 모니터 가장자리 알약.
+enum Spot: String {
+    case free, left, right, top, dock, menuBar
 
     var isDocked: Bool { self != .free }
+    /// 펫 창이 알약 바가 되는 자리
+    var hasPill: Bool { self == .left || self == .right || self == .top }
     /// 눈이 화면 안쪽을 보도록 그림을 뒤집어야 하는지
-    var mirrored: Bool { self == .left || self == .bottomLeft }
+    var mirrored: Bool { self == .left }
+    /// 옛 저장값(F20 가장자리 7가지)에서. 아래·아래 구석은 Dock 자리로.
+    init?(saved raw: String) {
+        switch raw {
+        case "bottom", "bottomLeft", "bottomRight": self = .dock
+        default: self.init(rawValue: raw)
+        }
+    }
+}
+
+/// macOS 독 정보(권한 없이 읽는 값만). 독 높이는 설정 아이콘 크기로 어림한다.
+struct DockInfo: Equatable {
+    var autohide = false
+    var bottom = true
+    var tile: CGFloat = 48
+    /// 독이 지금 화면에 올라와 있는지(자동 가리기일 때만 의미 있음)
+    var shown = true
+    /// shortcut: 독 막대 높이 = 아이콘 + 위아래 여백 16pt로 어림, 실제와 몇 pt 다를 수 있다. 자동 가리기가 아니면 visibleFrame으로 정확히 잰다
+    var height: CGFloat { tile + 16 }
+    static func read() -> DockInfo {
+        let d = UserDefaults(suiteName: "com.apple.dock")
+        var i = DockInfo()
+        i.autohide = d?.bool(forKey: "autohide") ?? false
+        i.bottom = (d?.string(forKey: "orientation") ?? "bottom") == "bottom"
+        if let t = d?.object(forKey: "tilesize") as? Double, t > 0 { i.tile = CGFloat(t) }
+        return i
+    }
 }
 
 enum Geometry {
     static let snap: CGFloat = 24
 
-    static func dock(for frame: CGRect, in v: CGRect) -> Dock {
+    /// 놓은 자리. `v`는 쓸 수 있는 영역, `full`은 화면 전체(메뉴 막대 포함). 메뉴 막대 높이로 끌어 올리면 메뉴 막대 자리,
+    /// 아래 끝은 Dock 자리(독이 아래일 때. 옆 독이면 아래 끝은 붙지 않는다), 위 구석은 옆으로.
+    static func spot(for frame: CGRect, in v: CGRect, full: CGRect, dockBottom: Bool = true) -> Spot {
         let nearL = frame.minX <= v.minX + snap
         let nearR = frame.maxX >= v.maxX - snap
-        let nearB = frame.minY <= v.minY + snap
-        if frame.maxY >= v.maxY - snap, !nearL, !nearR { return .top }   // 위 구석은 옆으로
-        switch (nearL, nearR, nearB) {
-        case (true, _, true): return .bottomLeft
-        case (_, true, true): return .bottomRight
-        case (true, _, _): return .left
-        case (_, true, _): return .right
-        case (_, _, true): return .bottom
-        default: return .free
-        }
+        if frame.maxY >= full.maxY - 2, full.maxY > v.maxY, !nearL, !nearR { return .menuBar }
+        if frame.maxY >= v.maxY - snap, !nearL, !nearR { return .top }
+        if nearL { return .left }
+        if nearR { return .right }
+        if dockBottom, frame.minY <= v.minY + snap { return .dock }
+        return .free
     }
 
-    /// 자유 상태면 화면 안으로 끌어오고, 붙은 상태면 몸 대부분을 화면 밖으로 숨긴다.
+    /// 자유 상태면 화면 안으로 끌어오고, 가장자리면 몸 대부분을 화면 밖으로 숨긴다.
     /// `out`(0...1)은 호버 때 고개를 더 내미는 정도. `body`는 창 안에서 몸이 차지하는 부분(0...1 비율)이고,
     /// 숨기는 정도와 화면 안 제한은 창이 아니라 몸 기준이다(캐릭터 그림은 둘레가 투명해서).
-    static func frame(size: CGSize, origin: CGPoint, dock: Dock, in v: CGRect, out: CGFloat = 0,
+    static func frame(size: CGSize, origin: CGPoint, spot: Spot, in v: CGRect, out: CGFloat = 0,
                       body b: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> CGRect {
         let bx = b.minX * size.width, bw = b.width * size.width
         let by = b.minY * size.height, bh = b.height * size.height
@@ -38,24 +65,33 @@ enum Geometry {
         let showY = bh * (0.45 + 0.3 * out)
         let clampedX = min(max(origin.x, v.minX - bx), v.maxX - bx - bw)
         let clampedY = min(max(origin.y, v.minY - by), v.maxY - by - bh)
-        let leftX = v.minX + showX - bx - bw, rightX = v.maxX - showX - bx, bottomY = v.minY + showY - by - bh
-        let topY = v.maxY - showY - by
         let x: CGFloat, y: CGFloat
-        switch dock {
-        case .free: (x, y) = (clampedX, clampedY)
-        case .left: (x, y) = (leftX, clampedY)
-        case .right: (x, y) = (rightX, clampedY)
-        case .bottom: (x, y) = (clampedX, bottomY)
-        case .top: (x, y) = (clampedX, topY)
-        case .bottomLeft: (x, y) = (leftX, bottomY)
-        case .bottomRight: (x, y) = (rightX, bottomY)
+        switch spot {
+        case .free, .dock: (x, y) = (clampedX, clampedY)
+        case .left: (x, y) = (v.minX + showX - bx - bw, clampedY)
+        case .right: (x, y) = (v.maxX - showX - bx, clampedY)
+        case .top: (x, y) = (clampedX, v.maxY - showY - by)
+        case .menuBar: (x, y) = (clampedX, v.maxY - by - bh)   // 메뉴 막대 바로 아래에 몸 전체가 매달림
         }
         return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
+    /// F34 Dock 자리: 독 윗선 위로 몸 위쪽 45%(호버면 더)가 보인다. 자동 가리기로 독이 숨으면 화면 아래 끝에서 눈까지(30%).
+    /// `full`은 화면 전체, `dockTop`은 독 윗선 y.
+    /// `peek`면 빼꼼 그림(머리·앞발만): 앞발이 독 윗선(숨으면 화면 아래 끝)에 걸치고 머리 전체가 보인다.
+    static func dockFrame(size: CGSize, x: CGFloat, full: CGRect, dockTop: CGFloat, hidden: Bool, out: CGFloat = 0, peek: Bool = false,
+                          body b: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> CGRect {
+        let bx = b.minX * size.width, bw = b.width * size.width
+        let by = b.minY * size.height, bh = b.height * size.height
+        let show = peek ? bh * (1 + 0.15 * out) : bh * (hidden ? 0.3 : 0.45 + 0.3 * out)
+        let base = hidden ? full.minY : dockTop
+        let cx = min(max(x, full.minX - bx), full.maxX - bx - bw)
+        return CGRect(x: cx, y: base + show - by - bh, width: size.width, height: size.height)
+    }
+
     /// F20 빼꼼 아일랜드: 붙은 펫 창이 되는 알약. 옆·구석은 세로, 아래는 가로.
-    static func islandSize(dock: Dock, expanded: Bool, chips: CGFloat = 0) -> CGSize {
-        switch (dock == .bottom || dock == .top, expanded) {
+    static func islandSize(spot: Spot, expanded: Bool, chips: CGFloat = 0) -> CGSize {
+        switch (spot == .top, expanded) {
         case (true, false): CGSize(width: max(96, 40 + chips + 12), height: 30)   // F26: 칩만큼 길어진다
         case (true, true): CGSize(width: 280, height: 120)    // F27: 아래로 펼치는 '미니 오늘'
         case (false, false): CGSize(width: 30, height: 96)
@@ -64,123 +100,20 @@ enum Geometry {
     }
 
     /// 화면 끝에서 4pt 안쪽. 펼쳐도 같은 끝에 붙은 채 안쪽으로 커진다. `center`는 붙기 전 펫 가운데(끝을 따라가는 자리).
-    static func islandFrame(dock: Dock, expanded: Bool, center c: CGPoint, in v: CGRect, chips: CGFloat = 0) -> CGRect {
+    static func islandFrame(spot: Spot, expanded: Bool, center c: CGPoint, in v: CGRect, chips: CGFloat = 0) -> CGRect {
         let inset: CGFloat = 4
-        var s = islandSize(dock: dock, expanded: expanded, chips: chips)
+        var s = islandSize(spot: spot, expanded: expanded, chips: chips)
         s = CGSize(width: min(s.width, v.width - inset * 2), height: min(s.height, v.height - inset * 2))
         let clampX = min(max(c.x - s.width / 2, v.minX + inset), v.maxX - inset - s.width)
         let clampY = min(max(c.y - s.height / 2, v.minY + inset), v.maxY - inset - s.height)
-        let left = v.minX + inset, right = v.maxX - inset - s.width, low = min(v.minY + 40, v.maxY - inset - s.height)
-        let o: CGPoint = switch dock {
+        let left = v.minX + inset, right = v.maxX - inset - s.width
+        let o: CGPoint = switch spot {
         case .left: CGPoint(x: left, y: clampY)
         case .right: CGPoint(x: right, y: clampY)
-        case .bottom: CGPoint(x: clampX, y: v.minY + inset)
         case .top: CGPoint(x: clampX, y: v.maxY - inset - s.height)
-        case .bottomLeft: CGPoint(x: left, y: low)
-        case .bottomRight: CGPoint(x: right, y: low)
-        case .free: CGPoint(x: clampX, y: clampY)
+        case .free, .dock, .menuBar: CGPoint(x: clampX, y: clampY)
         }
         return CGRect(origin: o, size: s)
-    }
-
-    /// F20 알약에서 여는 링: 알약 안쪽으로 한 겹 부채꼴. 칸끼리 `gap` 이상, 알약에서 `clear` 이상 떨어지는 가장 작은 반지름.
-    static func fanCenters(count: Int, dock: Dock, pill p: CGRect, gap: CGFloat = 66, clear: CGFloat = 36) -> [CGPoint] {
-        guard count > 0 else { return [] }
-        let base: Double = switch dock {
-        case .left: 0
-        case .right: 180
-        case .bottom: 90
-        case .top: 270
-        case .bottomLeft: 35   // 구석 알약은 화면 아래가 가까워 위로 치우친다
-        case .bottomRight: 145
-        case .free: 90
-        }
-        let span = min(160.0, 26.0 * Double(count - 1))
-        let step = count > 1 ? span / Double(count - 1) : 0
-        let c = CGPoint(x: p.midX, y: p.midY), avoid = p.insetBy(dx: -clear, dy: -clear)
-        var r = count > 1 ? Double(gap) / (2 * sin(step / 2 * .pi / 180)) : 0
-        while true {
-            let pts = (0..<count).map { i -> CGPoint in
-                let a = (base + span / 2 - step * Double(i)) * .pi / 180
-                return CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
-            }
-            if !pts.contains(where: avoid.contains) || r > 800 { return pts }
-            r += 4
-        }
-    }
-
-    /// 링의 칸 중심점. 자유 상태는 위쪽 반원(첫 칸이 왼쪽 끝), 가장자리는 반원, 구석은 부채꼴이며 넘치면 바깥 겹으로.
-    /// `size`는 펫 몸의 크기. 몸이 클수록 첫 겹이 바깥으로 물러난다(칸끼리 겹치지 않는 최소 반지름은 지킨다).
-    static func slotCenters(count: Int, dock: Dock, center c: CGPoint, size: CGFloat = 80, roomAbove: Bool = true) -> [CGPoint] {
-        let grow = max(0, Double(size) - 80) * 0.6
-        if dock == .free {
-            // 위쪽 반원(190°→-10°)에 펼쳐 펫 아래 화면을 가리지 않는다. 위 공간이 없으면 아래로 뒤집는다.
-            var result: [CGPoint] = []
-            var ring = 0
-            while result.count < count {
-                let n = min(count - result.count, 7 + ring * 2)
-                let radius: Double = 96 + grow + Double(ring) * 50
-                result += (0..<n).map { i in
-                    let deg = n == 1 ? 90 : 190 - 200 * Double(i) / Double(n - 1)
-                    let a = deg * .pi / 180
-                    return CGPoint(x: c.x + radius * cos(a), y: c.y + radius * sin(a) * (roomAbove ? 1 : -1))
-                }
-                ring += 1
-            }
-            return result
-        }
-        let corner = dock == .bottomLeft || dock == .bottomRight
-        let base: Double = switch dock {
-        case .left: 0
-        case .right: 180
-        case .bottom: 90
-        case .top: 270
-        case .bottomLeft: 45
-        default: 135
-        }
-        let span: Double = corner ? 62 : 150
-        let capacity = corner ? 4 : 5
-        var result: [CGPoint] = []
-        var ring = 0
-        var remaining = count
-        while remaining > 0 {
-            let n = min(remaining, capacity + ring) // 바깥 겹은 둘레가 길어 한 칸 더
-            let radius = (corner ? 112 : 88) + grow + Double(ring) * 50
-            var angles = (0..<n).map { j in
-                n == 1 ? base : base - span / 2 + span * Double(j) / Double(n - 1)
-            }
-            if sin(angles.first! * .pi / 180) < sin(angles.last! * .pi / 180) { angles.reverse() }
-            if dock == .bottom || dock == .top, cos(angles.first! * .pi / 180) > cos(angles.last! * .pi / 180) { angles.reverse() }
-            result += angles.map { a in
-                let r = a * .pi / 180
-                return CGPoint(x: c.x + radius * cos(r), y: c.y + radius * sin(r))
-            }
-            remaining -= n
-            ring += 1
-        }
-        return result
-    }
-
-    /// F27 반원 칸: `base` 방향(도, 90 = 위)을 가운데로 200° 펼친다
-    static func halfRing(count: Int, center c: CGPoint, radius: Double, base: Double) -> [CGPoint] {
-        (0..<count).map { i in
-            let deg = count == 1 ? base : base + 100 - 200 * Double(i) / Double(count - 1)
-            let a = deg * .pi / 180
-            return CGPoint(x: c.x + radius * cos(a), y: c.y + radius * sin(a))
-        }
-    }
-
-    /// F27: 반원을 펼 방향. 화면 안에 들어가고 다른 패널과 겹치지 않는 첫 방향(위·아래·오른쪽·왼쪽 순, 위가 좁으면 아래 먼저).
-    /// 모두 겹치면 화면 안에 드는 첫 방향
-    static func ringDirection(center c: CGPoint, radius: Double, in v: CGRect, occupied: [CGRect], preferUp: Bool) -> Double {
-        let order: [Double] = preferUp ? [90, 270, 0, 180] : [270, 90, 0, 180]
-        func area(_ base: Double) -> CGRect {
-            let pts = halfRing(count: 7, center: c, radius: radius, base: base)
-            let xs = pts.map(\.x), ys = pts.map(\.y), r: CGFloat = 30
-            return CGRect(x: xs.min()! - r, y: ys.min()! - r, width: xs.max()! - xs.min()! + r * 2, height: ys.max()! - ys.min()! + r * 2)
-        }
-        let fits = order.filter { v.contains(area($0)) }
-        return fits.first { b in !occupied.contains { $0.intersects(area(b)) } } ?? fits.first ?? order[0]
     }
 
     /// 펫 창에서 화면에 보이는 부분의 가운데. 링의 중심으로 쓴다.
@@ -198,39 +131,43 @@ enum SelfTest {
         func check(_ ok: Bool, _ what: String) { if !ok { print("FAIL:", what); failures += 1 } }
         var failures = 0
 
-        check(Geometry.dock(for: CGRect(x: 1330, y: 5, width: 120, height: 84), in: v) == .bottomRight, "오른쪽 아래 구석")
-        check(Geometry.dock(for: CGRect(x: 5, y: 400, width: 120, height: 84), in: v) == .left, "왼쪽 가장자리")
-        check(Geometry.dock(for: CGRect(x: 600, y: 400, width: 120, height: 84), in: v) == .free, "화면 가운데")
-        check(Geometry.dock(for: CGRect(x: 600, y: 800, width: 120, height: 84), in: v) == .top, "위쪽도 붙음(F20)")
+        // F34 자리 5곳 + 펫 모드
+        let full = CGRect(x: 0, y: 0, width: 1440, height: 900)   // 위 25pt = 메뉴 막대
+        func at(_ x: CGFloat, _ y: CGFloat) -> Spot { Geometry.spot(for: CGRect(x: x, y: y, width: 120, height: 84), in: v, full: full) }
+        check(at(5, 400) == .left && at(1330, 400) == .right, "왼쪽·오른쪽 가장자리")
+        check(at(600, 400) == .free, "화면 가운데는 펫 모드")
+        check(at(600, 800) == .top && at(2, 820) == .left, "위 가장자리, 위 구석은 옆")
+        check(at(600, 820) == .menuBar, "메뉴 막대까지 끌어 올리면 메뉴 막대 자리")
+        check(at(600, 5) == .dock && at(1330, 5) == .right, "아래 끝은 Dock, 아래 구석은 옆")
+        check(Geometry.spot(for: CGRect(x: 600, y: 5, width: 120, height: 84), in: v, full: full, dockBottom: false) == .free, "옆 독이면 아래 끝은 안 붙음")
+        check(Spot(saved: "bottomRight") == .dock && Spot(saved: "bottom") == .dock && Spot(saved: "left") == .left && Spot(saved: "free") == .free && Spot(saved: "x") == nil, "옛 자리 옮기기")
+        check([Spot.left, .right, .top].allSatisfy(\.hasPill) && ![Spot.free, .dock, .menuBar].contains(where: \.hasPill), "알약은 위·좌·우만")
 
-        let free = Geometry.frame(size: size, origin: CGPoint(x: 2000, y: -50), dock: .free, in: v)
+        let free = Geometry.frame(size: size, origin: CGPoint(x: 2000, y: -50), spot: .free, in: v)
         check(v.contains(free), "자유 상태는 화면 안으로")
-
-        for dock in [Dock.left, .right, .bottom, .bottomLeft, .bottomRight] {
-            let f = Geometry.frame(size: size, origin: CGPoint(x: 600, y: 400), dock: dock, in: v)
+        for sp in [Spot.left, .right, .top] {
+            let f = Geometry.frame(size: size, origin: CGPoint(x: 600, y: 400), spot: sp, in: v)
             let shown = f.intersection(v)
-            check(!shown.isNull && shown.width * shown.height < size.width * size.height * 0.5, "\(dock) 절반 넘게 숨김")
-            let c = Geometry.visibleCenter(of: f, in: v)
-            for count in [8, 13] {   // 13 = 이미지 변환 링(칸이 가장 많음)
-                let slots = Geometry.slotCenters(count: count, dock: dock, center: c)
-                check(slots.count == count, "\(dock) 칸 \(count)개")
-                check(slots.allSatisfy { v.insetBy(dx: 20, dy: 20).contains($0) }, "\(dock) 칸이 화면 안")
-                for i in slots.indices { for j in slots.indices where j > i {
-                    check(hypot(slots[i].x - slots[j].x, slots[i].y - slots[j].y) >= 40, "\(dock) \(count)칸 중 \(i),\(j) 겹침")
-                } }
-            }
+            check(!shown.isNull && shown.width * shown.height < size.width * size.height * 0.5, "\(sp) 절반 넘게 숨김")
         }
-        let many = Geometry.slotCenters(count: 13, dock: .free, center: CGPoint(x: 700, y: 430))
-        for i in many.indices { for j in many.indices where j > i {
-            check(hypot(many[i].x - many[j].x, many[i].y - many[j].y) >= 40, "free 13칸 중 \(i),\(j) 겹침")
-        } }
-        let ring = Geometry.slotCenters(count: 8, dock: .free, center: CGPoint(x: 500, y: 500))
-        check(ring.allSatisfy { $0.y > 500 - 20 }, "떠 있으면 펫 위쪽 반원(양 끝 10°만 살짝 아래)")
-        for i in ring.indices { for j in ring.indices where j > i {
-            check(hypot(ring[i].x - ring[j].x, ring[i].y - ring[j].y) >= 50, "free 8칸 중 \(i),\(j) 너무 가까움")
-        } }
-        check(Set(Geometry.slotCenters(count: 9, dock: .free, center: .zero).map { Int(hypot($0.x, $0.y).rounded()) }).count == 2, "7개 넘으면 두 겹")
-        check(Geometry.slotCenters(count: 6, dock: .free, center: CGPoint(x: 500, y: 500), roomAbove: false).allSatisfy { $0.y < 500 + 20 }, "위 공간 없으면 아래로")
+        let mb = Geometry.frame(size: size, origin: CGPoint(x: 600, y: 0), spot: .menuBar, in: v)
+        check(mb.maxY == v.maxY && v.contains(mb), "메뉴 막대 자리는 바로 아래 매달림")
+        do {
+            let sq = CGSize(width: 96, height: 96), body = CGRect(x: 0.25, y: 0.1, width: 0.5, height: 0.8)
+            let up = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: false, body: body)
+            let bodyTop = up.minY + (0.1 + 0.8) * 96
+            check(abs(bodyTop - 60 - 0.45 * 0.8 * 96) < 0.01, "Dock: 독 윗선 위로 몸 45%")
+            let hid = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: true, body: body)
+            check(abs(hid.minY + 0.9 * 96 - 0.3 * 0.8 * 96) < 0.01, "Dock 숨김: 화면 아래 끝에서 눈까지 30%")
+            check(Geometry.dockFrame(size: sq, x: 5000, full: full, dockTop: 60, hidden: false, body: body).maxX <= full.maxX + 0.25 * 96, "Dock: 몸은 화면 안")
+            let out = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: false, out: 1, body: body)
+            check(out.minY > up.minY, "Dock 호버: 더 올라옴")
+            check(DockInfo(tile: 41).height == 57, "독 높이 어림")
+            let pk = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: false, peek: true, body: body)
+            check(abs(pk.minY + 0.1 * 96 - 60) < 0.01, "빼꼼 그림: 앞발(몸 아래)이 독 윗선에")
+            let pkh = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: true, peek: true, body: body)
+            check(abs(pkh.minY + 0.1 * 96 - full.minY) < 0.01, "빼꼼 그림: 독이 숨으면 화면 아래 끝에")
+        }
 
         // F34: 옛 Tasky 훅만 빼고 다른 훅은 그대로, 백업 남김 (TASKY_HOME 임시 폴더에서)
         if let home = ProcessInfo.processInfo.environment["TASKY_HOME"] {
@@ -338,15 +275,10 @@ enum SelfTest {
         check(Interaction.glide(from: CGPoint(x: 500, y: 400), velocity: CGVector(dx: 400, dy: 0), size: sq, in: v).x == 600, "던지기 감속 거리")
         check(Interaction.near(CGRect(x: 0, y: 0, width: 120, height: 120), CGRect(x: 150, y: 0, width: 120, height: 120))
               && !Interaction.near(CGRect(x: 0, y: 0, width: 120, height: 120), CGRect(x: 250, y: 0, width: 120, height: 120)), "펫끼리 거리")
-        check(Geometry.dock(for: CGRect(x: 1330, y: 5, width: 120, height: 120), in: v) == .bottomRight
-              && Geometry.frame(size: sq, origin: .zero, dock: .bottomRight, in: v).maxX > v.maxX, "정사각 창도 구석 빼꼼")
         // 몸이 창 가운데 절반만 차지해도, 빼꼼하면 몸의 38%가 화면에 보인다
         let half = CGRect(x: 0.25, y: 0, width: 0.5, height: 0.7)
-        let pr = Geometry.frame(size: sq, origin: .zero, dock: .right, in: v, body: half)
+        let pr = Geometry.frame(size: sq, origin: .zero, spot: .right, in: v, body: half)
         check(abs((v.maxX - (pr.minX + 0.25 * 120)) - 0.38 * 60) < 0.01, "빼꼼은 몸 기준으로 보인다")
-        let pb = Geometry.frame(size: sq, origin: .zero, dock: .bottom, in: v, body: half)
-        check(abs((pb.minY + 0.7 * 120 - v.minY) - 0.45 * 84) < 0.01, "아래 빼꼼은 머리쪽 45%")
-        check(Geometry.slotCenters(count: 8, dock: .free, center: .zero, size: 200)[0].x < Geometry.slotCenters(count: 8, dock: .free, center: .zero)[0].x, "큰 펫은 링도 커짐")
 
         // F12 키보드: 판정
         func run(_ key: SwitchKey, _ events: [(KeyEvent, Double)], longPress: Bool = true) -> [SwitchAction] {
@@ -437,42 +369,22 @@ enum SelfTest {
         // F20 빼꼼 아일랜드
         do {
             let v = CGRect(x: 0, y: 0, width: 1440, height: 900), c = CGPoint(x: 30, y: 450)
-            check(Geometry.islandFrame(dock: .left, expanded: false, center: c, in: v) == CGRect(x: 4, y: 402, width: 30, height: 96), "아일랜드 왼쪽 접힘")
-            let t = Geometry.islandFrame(dock: .top, expanded: true, center: CGPoint(x: 720, y: 890), in: v)
+            check(Geometry.islandFrame(spot: .left, expanded: false, center: c, in: v) == CGRect(x: 4, y: 402, width: 30, height: 96), "아일랜드 왼쪽 접힘")
+            let t = Geometry.islandFrame(spot: .top, expanded: true, center: CGPoint(x: 720, y: 890), in: v)
             check(t.maxY == 896 && t.width == 280, "아일랜드 위 가로, 펼쳐도 위 끝(아래로 미니 오늘)")
-            check(Geometry.dock(for: CGRect(x: 600, y: 820, width: 120, height: 84), in: v) == .top, "위 가장자리 붙기")
-            check(Geometry.dock(for: CGRect(x: 2, y: 820, width: 120, height: 84), in: v) == .left, "왼쪽 위 구석은 왼쪽")
-            let e = Geometry.islandFrame(dock: .left, expanded: true, center: c, in: v)
+            let e = Geometry.islandFrame(spot: .left, expanded: true, center: c, in: v)
             check(e.minX == 4 && e.size == CGSize(width: 250, height: 150), "아일랜드 왼쪽 펼침은 같은 끝(옆으로 서랍처럼)")
-            let r = Geometry.islandFrame(dock: .right, expanded: true, center: CGPoint(x: 1400, y: 450), in: v)
+            let r = Geometry.islandFrame(spot: .right, expanded: true, center: CGPoint(x: 1400, y: 450), in: v)
             check(r.maxX == 1436, "아일랜드 오른쪽 펼침은 오른쪽 끝")
-            let b = Geometry.islandFrame(dock: .bottom, expanded: true, center: CGPoint(x: 720, y: 10), in: v)
-            check(b.minY == 4 && b.midX == 720 && b.size == CGSize(width: 280, height: 120), "아일랜드 아래 가로")
-            let bl = Geometry.islandFrame(dock: .bottomLeft, expanded: false, center: .zero, in: v)
-            check(bl.minX == 4 && bl.minY == 40 && bl.height == 96, "구석은 옆 세로 알약, 아래 40pt")
-            let top = Geometry.islandFrame(dock: .right, expanded: true, center: CGPoint(x: 1400, y: 899), in: v)
+            let top = Geometry.islandFrame(spot: .right, expanded: true, center: CGPoint(x: 1400, y: 899), in: v)
             check(top.maxY == 896, "아일랜드 위쪽 끝 안")
             let small = CGRect(x: 0, y: 0, width: 1024, height: 640)
-            for d in [Dock.left, .right, .bottom, .top, .bottomLeft, .bottomRight] {
+            for d in [Spot.left, .right, .top] {
                 for ex in [false, true] {
-                    let f = Geometry.islandFrame(dock: d, expanded: ex, center: CGPoint(x: 2000, y: -50), in: small)
+                    let f = Geometry.islandFrame(spot: d, expanded: ex, center: CGPoint(x: 2000, y: -50), in: small)
                     check(small.contains(f), "아일랜드 작은 화면 안 \(d) \(ex)")
                 }
             }
-        }
-        // F20 알약 링: 한 겹 부채꼴, 칸끼리 겹치지 않고 알약을 가리지 않음
-        do {
-            let v = CGRect(x: 0, y: 0, width: 1440, height: 900)
-            for d in [Dock.top, .left, .right, .bottom, .bottomLeft] {
-                let pill = Geometry.islandFrame(dock: d, expanded: false, center: CGPoint(x: 720, y: 450), in: v)
-                let pts = Geometry.fanCenters(count: 7, dock: d, pill: pill)
-                let r = pts.map { hypot($0.x - pill.midX, $0.y - pill.midY) }
-                check(r.max()! - r.min()! < 0.5, "알약 링 한 겹 \(d)")
-                check(zip(pts, pts.dropFirst()).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) >= 65 }, "알약 링 칸 간격 \(d)")
-                check(!pts.contains(where: pill.insetBy(dx: -35, dy: -35).contains), "알약 링이 알약을 가리지 않음 \(d)")
-            }
-            let top = Geometry.fanCenters(count: 7, dock: .top, pill: Geometry.islandFrame(dock: .top, expanded: false, center: CGPoint(x: 720, y: 900), in: v))
-            check(top.allSatisfy { $0.y < 896 - 30 }, "위 알약 링은 아래로")
         }
         // F21 링 칸 순서
         do {
@@ -710,15 +622,8 @@ enum SelfTest {
             check(TaskLogic.upcomingEvents([ev, far], now: at(-30), days: 7).map(\.id) == ["e"] && TaskLogic.upcomingEvents([ev], now: at(10), days: 7).isEmpty, "오늘 카드 일정: 기간 안·지난 것 제외")
             check(TaskAlertPanel.texts(.nudge([ev, ev]), now: at(-5)).lead == "남은 할 일 2개", "알림 패널: 남은 할 일 문구")
         }
-        // F27 원형 메뉴 방향
+        // 메뉴 아이콘
         do {
-            let v = CGRect(x: 0, y: 0, width: 1440, height: 900), c = CGPoint(x: 720, y: 450)
-            check(Geometry.ringDirection(center: c, radius: 96, in: v, occupied: [], preferUp: true) == 90, "원형 메뉴: 기본은 위")
-            check(Geometry.ringDirection(center: c, radius: 96, in: v, occupied: [CGRect(x: 600, y: 520, width: 300, height: 200)], preferUp: true) == 270, "원형 메뉴: 위에 패널이 있으면 아래")
-            check(Geometry.ringDirection(center: c, radius: 96, in: v, occupied: [CGRect(x: 500, y: 520, width: 160, height: 200), CGRect(x: 500, y: 180, width: 160, height: 200)], preferUp: true) == 0, "원형 메뉴: 위아래가 막히면 옆")
-            check(Geometry.ringDirection(center: CGPoint(x: 720, y: 880), radius: 96, in: v, occupied: [], preferUp: false) == 270, "원형 메뉴: 화면 위 끝이면 아래")
-            let h = Geometry.halfRing(count: 6, center: c, radius: 100, base: 90)
-            check(h.count == 6 && h.allSatisfy { $0.y >= c.y - 20 }, "원형 메뉴: 반원 6칸")
             check(ClockMode.allCases.map(\.title) == ["항상", "갖다대면", "안 봄"], "받침대 보기 3가지")
             check(["today", "quick", "drawer", "capture", "awake", "settings"].allSatisfy { Resources.bundle?.image(forResource: "ring-\($0)")?.size == CGSize(width: 24, height: 24) }, "원형 메뉴: 둥근 선 아이콘 6개(24pt SVG)")
         }
@@ -857,7 +762,7 @@ enum SelfTest {
             check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)).hasPrefix("5일 뒤 · 11/9"), "빠른 실행: 앞으로 \(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)))")
             let qm = QuickRun.candidates("회의", tasks: items, clips: ["회의록 링크"], now: now, calendar: cal)
             check(qm.first?.kind == .task("c", isEvent: true) && qm.contains { $0.kind == .clip(0) } && qm.last?.kind == .add(title: "회의", date: nil, hasTime: false), "빠른 실행: 검색 → 할 일·클립보드, 맨 뒤 할 일 추가")
-            check(Geometry.islandSize(dock: .top, expanded: false, chips: 200).width > Geometry.islandSize(dock: .top, expanded: false).width, "알약: 칩만큼 길어짐")
+            check(Geometry.islandSize(spot: .top, expanded: false, chips: 200).width > Geometry.islandSize(spot: .top, expanded: false).width, "알약: 칩만큼 길어짐")
         }
 
         // F34 픽셀 캐릭터: 정수 배율·옛 크기 옮기기·움직임은 그림 픽셀 단위·시선

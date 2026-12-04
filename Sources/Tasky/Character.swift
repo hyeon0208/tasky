@@ -106,8 +106,17 @@ final class Character {
     func resolve(_ pose: Pose) -> Pose? { pose.chain.first { files[$0] != nil } }
 
     /// 기본 그림에서 불투명한 부분(0...1 비율, 아래가 0). 빼꼼·링 위치를 몸 기준으로 잡는 데 쓴다.
-    lazy var bodyRect: CGRect = {
-        guard let cg = image(.idle)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    var bodyRect: CGRect { bodyRect(.idle) }
+    private var bodyCache: [Pose: CGRect] = [:]
+    /// F34: 표정마다 불투명한 부분(빼꼼 그림은 머리만이라 기본 그림과 다르다)
+    func bodyRect(_ pose: Pose) -> CGRect {
+        if let r = bodyCache[pose] { return r }
+        let r = Self.opaqueRect(image(pose))
+        bodyCache[pose] = r
+        return r
+    }
+    private static func opaqueRect(_ img: NSImage?) -> CGRect {
+        guard let cg = img?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return CGRect(x: 0, y: 0, width: 1, height: 1)
         }
         let rep = NSBitmapImageRep(cgImage: cg)
@@ -122,7 +131,7 @@ final class Character {
         // 비트맵 y는 위가 0
         return CGRect(x: CGFloat(minX) / CGFloat(w), y: 1 - CGFloat(maxY + step) / CGFloat(h),
                       width: CGFloat(maxX - minX + step) / CGFloat(w), height: CGFloat(maxY - minY + step) / CGFloat(h))
-    }()
+    }
 
     /// F34 알약 바용 머리 그림: `<이름>-head.png`가 있으면 그것, 없으면 기본 그림에서 몸 위쪽 정사각형을 잘라 쓴다.
     /// 자른 크기는 짝수 픽셀이라 알약 칸(pt)에 정수 배율로 맞출 수 있다.
