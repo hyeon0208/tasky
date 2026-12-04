@@ -622,6 +622,43 @@ enum SelfTest {
             check(TaskLogic.upcomingEvents([ev, far], now: at(-30), days: 7).map(\.id) == ["e"] && TaskLogic.upcomingEvents([ev], now: at(10), days: 7).isEmpty, "오늘 카드 일정: 기간 안·지난 것 제외")
             check(TaskAlertPanel.texts(.nudge([ev, ev]), now: at(-5)).lead == "남은 할 일 2개", "알림 패널: 남은 할 일 문구")
         }
+        // F34 작업 큐(6단계): 입력 분류·작업 중 표시·8개 한도·우선순위·새 할 일·순서·추천
+        do {
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
+            let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 3, hour: 10))!   // 화요일
+            func d(_ m: Int, _ day: Int, _ h: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: m, day: day, hour: h))! }
+            func kind(_ t: String) -> (String, Date?, EntryKind) { let (r, k) = TaskQueue.classify(t, now: now, calendar: cal); return (r.title, r.date, k) }
+            check(kind("보고서 금요일까지") == ("보고서", d(11, 6), .deadline), "입력 분류: ~까지 = 마감 할 일 \(kind("보고서 금요일까지"))")
+            check(kind("금요일 마감 보고서") == ("보고서", d(11, 6), .deadline), "입력 분류: 마감 = 마감 할 일")
+            check(kind("내일 3시 치과") == ("치과", d(11, 4, 15), .event), "입력 분류: 시각 = 일정")
+            check(kind("모레 장보기") == ("장보기", d(11, 5), .event), "입력 분류: 날짜만 = 일정(하루 종일)")
+            check(kind("책 읽기") == ("책 읽기", nil, .queue) && kind("마감 정리하기").2 == .queue, "입력 분류: 날짜 없음 = 큐(마감 말만 있어도)")
+            check(kind("11/20 마감").0 == "마감", "입력 분류: 마감만 쓴 제목은 남김")
+            check(EntryKind.deadline.toggled == .event && EntryKind.event.toggled == .deadline && EntryKind.queue.toggled == .queue, "입력 칩 Tab: 할 일 ↔ 일정")
+
+            let m = TaskQueue.workingMark
+            check(TaskQueue.setWorking(nil, true) == m && TaskQueue.setWorking("", true) == m && TaskQueue.setWorking("메모", true) == m + "\n메모", "작업 중 켜기: 메모 첫 줄에 넣음")
+            check(TaskQueue.isWorking(m + "\n메모") && TaskQueue.isWorking(m) && !TaskQueue.isWorking("메모\n" + m) && !TaskQueue.isWorking(nil), "작업 중 판정: 첫 줄만")
+            check(TaskQueue.setWorking(m + "\n메모\n둘째", false) == "메모\n둘째" && TaskQueue.setWorking(m, false) == nil && TaskQueue.setWorking(m + "\n", false) == nil, "작업 중 끄기: 첫 줄만 빼고 나머지 그대로")
+            check(TaskQueue.setWorking("메모", false) == "메모" && TaskQueue.setWorking(m + "\n메모", true) == m + "\n메모", "작업 중: 이미 그 상태면 메모를 건드리지 않음")
+            check(TaskQueue.canStart(working: 7) && !TaskQueue.canStart(working: 8), "작업 중 8개 한도")
+            check([0, 1, 4, 5, 6, 9].map { TaskPriority(ek: $0) } == [.normal, .high, .high, .normal, .low, .low] && TaskPriority.allCases.map(\.ek) == [1, 5, 9], "우선순위 매핑(0 = 보통)")
+
+            func q(_ id: String, _ list: String?, _ p: TaskPriority = .normal, date: Date? = nil, working: Bool = false) -> TaskItem {
+                TaskItem(id: id, title: id, date: date, hasTime: false, isEvent: false, listID: list, priority: p, working: working)
+            }
+            var ev = q("일정", "A"); ev.isEvent = true; ev.date = d(11, 3)
+            var done = q("끝", "A"); done.done = true
+            let s = TaskQueue.split([q("a1", "A"), q("b1", "B"), q("기본", "INBOX"), q("시리", nil), q("마감", "A", date: d(11, 5)), ev, done], categories: ["A", "B"])
+            check(s.queue["A"]?.map(\.id) == ["a1"] && s.queue["B"]?.map(\.id) == ["b1"] && s.new.map(\.id) == ["기본", "시리"], "큐·새 할 일: 날짜 없는 것만, 카테고리 아닌 목록 = 새 할 일")
+            let col = TaskQueue.column([q("x", "A"), q("y", "A", .high), q("z", "A"), q("w", "A", .low)], order: ["없어진", "z", "x"])
+            check(col.map(\.id) == ["y", "z", "x", "w"], "열 순서: 우선순위 칸 → 저장한 순서(없어진 ID 버림) \(col.map(\.id))")
+            let cols: [(category: String, items: [TaskItem])] = [("A", [q("a1", "A")]), ("B", []), ("C", [q("c1", "C"), q("c2", "C")])]
+            check(TaskQueue.recommend(columns: cols, working: [q("w", "A", working: true)])?.id == "c1", "추천: 자리가 빈 카테고리의 맨 위(빈 열은 건너뜀)")
+            check(TaskQueue.recommend(columns: cols, working: [q("w", "A", working: true), q("v", "C", working: true)])?.id == "a1", "추천: 다 차 있으면 앞 카테고리 맨 위")
+            check(TaskQueue.recommend(columns: [("A", [q("a", "A", working: true)])], working: []) == nil, "추천: 작업 중인 것은 추천하지 않음")
+            check(TaskQueue.defaultMatch([("1", "생활"), ("2", "개발"), ("3", "미리 알림"), ("4", "일")]) == ["4", "2", "1"], "카테고리 기본 연결: 같은 이름 목록(개발 → 개발/프로젝트)")
+        }
         // 메뉴 아이콘
         do {
             check(ClockMode.allCases.map(\.title) == ["항상", "갖다대면", "안 봄"], "받침대 보기 3가지")

@@ -116,6 +116,20 @@ struct TaskItem {
     var done = false
     /// F32: 끝낸 시각(오늘 끝낸 할 일 정렬·날짜 판정)
     var doneAt: Date? = nil
+    /// F34 작업 큐: 미리 알림 목록(카테고리) ID, 우선순위, 작업 중(메모 첫 줄 표시)
+    var listID: String? = nil
+    var priority: TaskPriority = .normal
+    var working = false
+}
+
+extension TaskItem {
+    /// 미리 알림 → 항목(목록·우선순위·작업 중 포함)
+    init(reminder r: EKReminder, done: Bool = false, doneAt: Date? = nil) {
+        let c = r.dueDateComponents
+        self.init(id: r.calendarItemIdentifier, title: r.title ?? "", date: c.flatMap { Calendar.current.date(from: $0) },
+                  hasTime: c?.hour != nil, isEvent: false, ref: r, done: done, doneAt: doneAt,
+                  listID: r.calendar?.calendarIdentifier, priority: TaskPriority(ek: r.priority), working: TaskQueue.isWorking(r.notes))
+    }
 }
 
 enum TaskLogic {
@@ -305,19 +319,11 @@ final class TaskStore {
         }
         guard useReminders else { items = events.filter { !deleting.contains($0.id) }; doneItems = []; changed(); return }
         store.fetchReminders(matching: store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)) { [weak self] rs in
-            let list = (rs ?? []).map { r -> TaskItem in
-                let c = r.dueDateComponents
-                return TaskItem(id: r.calendarItemIdentifier, title: r.title ?? "", date: c.flatMap { Calendar.current.date(from: $0) },
-                                hasTime: c?.hour != nil, isEvent: false, ref: r)
-            }
+            let list = (rs ?? []).map { TaskItem(reminder: $0) }
             guard let self else { return }
             let start = Calendar.current.startOfDay(for: Date())
             self.store.fetchReminders(matching: self.store.predicateForCompletedReminders(withCompletionDateStarting: start, ending: Date(), calendars: nil)) { done in
-                let doneList = (done ?? []).map { r -> TaskItem in
-                    let c = r.dueDateComponents
-                    return TaskItem(id: r.calendarItemIdentifier, title: r.title ?? "", date: c.flatMap { Calendar.current.date(from: $0) },
-                                    hasTime: c?.hour != nil, isEvent: false, ref: r, done: true, doneAt: r.completionDate)
-                }
+                let doneList = (done ?? []).map { TaskItem(reminder: $0, done: true, doneAt: $0.completionDate) }
                 DispatchQueue.main.async {
                     self.items = (events + list).filter { !self.deleting.contains($0.id) }
                     self.doneItems = doneList.filter { !self.deleting.contains($0.id) }
@@ -347,27 +353,30 @@ final class TaskStore {
             }
             guard useReminders else { DispatchQueue.main.async { done(events) }; return }
             store.fetchReminders(matching: store.predicateForReminders(in: nil)) { rs in
-                let list = (rs ?? []).map { r -> TaskItem in
-                    let c = r.dueDateComponents
-                    return TaskItem(id: r.calendarItemIdentifier, title: r.title ?? "", date: c.flatMap { Calendar.current.date(from: $0) },
-                                    hasTime: c?.hour != nil, isEvent: false, ref: r, done: r.isCompleted)
-                }
+                let list = (rs ?? []).map { TaskItem(reminder: $0, done: $0.isCompleted) }
                 DispatchQueue.main.async { done(events + list) }
             }
         }
     }
 
-    /// 시간이 있고 `asEvent`면 일정(1시간), 아니면 할 일. 시각이 있으면 그 시각 알람을 붙인다.
+    /// 시간이 있고 `asEvent`면 일정(1시간), 날짜만 있고 `asEvent`면 하루 종일 일정(F34 입력 분류), 아니면 할 일.
+    /// 시각이 있으면 그 시각 알람을 붙인다. `list`: 할 일을 넣을 목록(F34 카테고리, 없으면 설정한 목록).
     /// 저장하지 못하면 사용자에게 보여 줄 이유를 돌려준다.
-    func add(title: String, date: Date?, hasTime: Bool, asEvent: Bool) -> String? {
+    func add(title: String, date: Date?, hasTime: Bool, asEvent: Bool, list: EKCalendar? = nil) -> String? {
         let name = title.isEmpty ? "새 할 일" : title
         do {
-            if asEvent, hasTime, let date, useEvents, let cal = eventCalendar() {
+            if asEvent, let date, useEvents, let cal = eventCalendar() {
                 let e = EKEvent(eventStore: store)
-                e.title = name; e.startDate = date; e.endDate = date.addingTimeInterval(3600); e.calendar = cal
-                e.addAlarm(EKAlarm(relativeOffset: 0))
+                e.title = name; e.calendar = cal
+                if hasTime {
+                    e.startDate = date; e.endDate = date.addingTimeInterval(3600)
+                    e.addAlarm(EKAlarm(relativeOffset: 0))
+                } else {
+                    e.isAllDay = true
+                    e.startDate = Calendar.current.startOfDay(for: date); e.endDate = e.startDate.addingTimeInterval(86400)
+                }
                 try store.save(e, span: .thisEvent)
-            } else if useReminders, let cal = reminderCalendar() {
+            } else if useReminders, let cal = list ?? reminderCalendar() {
                 let r = EKReminder(eventStore: store)
                 r.title = name; r.calendar = cal
                 if let date {
