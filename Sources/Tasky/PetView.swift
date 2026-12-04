@@ -74,6 +74,7 @@ final class PetView: NSView {
     var island: Island? {
         didSet {
             guard island != oldValue else { return }
+            (superview as? PetRoot)?.arrange()   // F34: 알약 뒤 유리 켜기·끄기
             effectLayer.isHidden = island != nil
             if (island == nil) != (oldValue == nil) { show() }   // F34: 알약 ↔ 몸 그림 바꾸기
             needsLayout = true
@@ -209,13 +210,14 @@ final class PetView: NSView {
         // F28: 콩깍지 그림은 지웠다(캐릭터는 테디 하나)
     }
 
-    /// 검은 알약 + (접힘) 작업 색 점 / (펼침) 시계·작업 한 줄
+    /// 유리 알약(유리는 뒤 PetRoot가 깐다) + (접힘) 칩 / (펼침) 시계·작업 한 줄
     private func drawIsland(_ i: Island) {
         let r = bounds.insetBy(dx: 1, dy: 1), radius = min(r.width, r.height, 44) / 2
         let pill = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
-        (i.dark ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.97)).setFill()
-        pill.fill()
-        if !i.dark { NSColor(white: 0, alpha: 0.08).setStroke(); pill.lineWidth = 1; pill.stroke() }
+        if !(superview is PetRoot) {   // 유리가 없을 때만 칠한다
+            (i.dark ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.97)).setFill()
+            pill.fill()
+        }
         let ink = i.dark ? NSColor.white : NSColor(white: 0.1, alpha: 1)
         if let b = i.border { b.setStroke(); pill.lineWidth = 2; pill.stroke() }
         let icon = iconRect
@@ -279,7 +281,7 @@ final class PetView: NSView {
         }
         if i.extra > 0 {
             let t = NSAttributedString(string: "+\(i.extra)", attributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold),
-                                                                         .foregroundColor: NSColor(white: 1, alpha: 0.7)])
+                                                                         .foregroundColor: ink.withAlphaComponent(0.7)])
             let p = spot(i.dots.count), sz = t.size()
             t.draw(at: CGPoint(x: i.vertical ? p.x - sz.width / 2 : p.x - 3, y: p.y - sz.height / 2))
         }

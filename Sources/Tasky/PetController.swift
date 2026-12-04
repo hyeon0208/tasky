@@ -84,7 +84,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         pet = FloatingPanel(size: CGSize(width: 120, height: 84))
         petView = PetView(frame: CGRect(origin: .zero, size: CGSize(width: 120, height: 84)))
         super.init()
-        pet.contentView = petView
+        pet.contentView = PetRoot(petView: petView)   // F34: 알약 뒤 유리
+        pet.appearance = Theme.current.appearance
         petView.delegate = self
         petView.bodyColor = bodyColor
         applyCharacter()
@@ -104,6 +105,14 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(forName: TaskStore.changedNote, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             if self.spot.hasPill, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
+        }
+        // F34: 테마를 바꾸면 알약 유리·글자색을 다시
+        NotificationCenter.default.addObserver(forName: Theme.changedNote, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.pet.appearance = Theme.current.appearance
+            if let i = self.petView.island { self.petView.island = self.islandContent(expanded: i.expanded) }
+            (self.pet.contentView as? PetRoot)?.arrange()
+            self.petView.needsDisplay = true
         }
         // F26: 칩의 '다음 일정'·남은 수는 시간이 지나면 바뀐다(1분마다 다시 그림)
         chipTimer = Ticker.every("칩 시간 갱신", 60) { [weak self] _ in
@@ -183,7 +192,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         var i = PetView.Island(vertical: spot != .top, expanded: expanded,
                                clock: ClockMode.text(Date(), seconds: false), border: alertBorder)
         i.glance = glance
-        i.dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        i.dark = Theme.current == .dark   // F34: 시스템 모양이 아니라 Tasky 테마
         let tasks = pendingTasks
         i.rows = Array((tasks.map(\.title) + (i.glance.next.isEmpty ? [] : [i.glance.next])).prefix(3))
         i.line = tasks.isEmpty ? "오늘 할 일을 다 했어요" : "할 일 \(tasks.count)개 남았어요"
@@ -775,6 +784,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 // F26: 싱잉볼은 꺼 둠(원형 메뉴에서도 뺐다) — 소리 크기 설정도 숨긴다
                 [label("보이는 방식"), popup(["곰과 알약", "메뉴 막대만"], selected: App.petsHidden ? 1 : 0) { App.petsHidden = $0 == 1 },
                  hint("메뉴 막대만: 곰을 숨기고 화면 맨 위 메뉴 막대에 할 일 수·다음 일정을 보여 줘요. 기능은 메뉴 막대 아이콘에서 써요.")],
+                [label("테마"), popup(Theme.allCases.map(\.title), selected: Theme.allCases.firstIndex(of: Theme.current) ?? 0) { Theme.current = Theme.allCases[$0] },
+                 hint("알약 바·오늘 카드에 함께 적용돼요")],
                 [label("24시간제로 보기"), check(ClockMode.hour24) { ClockMode.hour24 = $0 }],
                 // F26: 작업 구슬은 꺼 둠(머리 위 칩으로 대신): 펫 위에 작업 구슬 설정
                 [label("초까지 보기"), check(ClockMode.showSeconds) { ClockMode.showSeconds = $0 }],

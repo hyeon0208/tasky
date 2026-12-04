@@ -125,7 +125,7 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
         growTop = growFrom
         self.anchor = anchor; visible = v; self.below = below; problem = nil
         let p = FloatingPanel(size: CGSize(width: Self.width, height: 200))
-        p.appearance = NSAppearance(named: .darkAqua)   // F27: 시안의 어두운 유리
+        p.appearance = Theme.current.appearance   // F34: 어두운·밝은 테마
         p.keyable = true   // 입력칸을 누르면 바로 칠 수 있게(앱을 앞으로 가져오지는 않음)
         panel = p
         rebuild()
@@ -140,6 +140,7 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
         ].compactMap { $0 }
         TaskStore.shared.reload()
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: TaskStore.changedNote, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changedNote, object: nil)
     }
 
     func close() {
@@ -147,10 +148,16 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
         closing = panel != nil
         monitors.forEach(NSEvent.removeMonitor); monitors = []
         NotificationCenter.default.removeObserver(self, name: TaskStore.changedNote, object: nil)
+        NotificationCenter.default.removeObserver(self, name: Theme.changedNote, object: nil)
         panel?.orderOut(nil); panel = nil
     }
 
     @objc private func changed() { if panel != nil { rebuild() } }
+    @objc private func themeChanged() {
+        guard let panel else { return }
+        panel.appearance = Theme.current.appearance
+        rebuild()
+    }
 
     private func label(_ s: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
         let f = NSTextField(labelWithString: s)
@@ -219,7 +226,7 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
                 return b
             }
             if done.count > 3 { todos.append(label("끝낸 것 외 \(done.count - 3)개", size: 11, color: .secondaryLabelColor)) }
-            top.append(block(pending.isEmpty ? "할 일" : "할 일 \(pending.count)", NSColor(red: 0.54, green: 0.71, blue: 1, alpha: 1), todos))
+            top.append(block(pending.isEmpty ? "할 일" : "할 일 \(pending.count)", Theme.current == .dark ? NSColor(red: 0.54, green: 0.71, blue: 1, alpha: 1) : NSColor(red: 0.12, green: 0.39, blue: 0.92, alpha: 1), todos))
             // 일정(설정한 기간까지)
             let events = TaskLogic.upcomingEvents(store.items, now: now, days: TaskStore.eventDays)
             var evRows: [NSView] = events.prefix(4).map { e in
@@ -238,7 +245,7 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
             }
             if events.count > 4 { evRows.append(label("외 \(events.count - 4)개", size: 11, color: .secondaryLabelColor)) }
             if evRows.isEmpty { evRows = [label(TaskStore.eventsOn ? "\(TaskStore.eventDays)일 안에 일정이 없어요" : "설정에서 캘린더를 켜면 보여요", size: 12, color: .secondaryLabelColor)] }
-            top.append(block("일정", NSColor(red: 1, green: 0.82, blue: 0.54, alpha: 1), evRows))
+            top.append(block("일정", Theme.current == .dark ? NSColor(red: 1, green: 0.82, blue: 0.54, alpha: 1) : NSColor(red: 0.75, green: 0.42, blue: 0, alpha: 1), evRows))
             if let problem { let l = label(problem, size: 12, color: .systemRed); l.lineBreakMode = .byWordWrapping; l.preferredMaxLayoutWidth = Self.width - 28; bottom.append(l) }
         } else {
             top.append(box([label("할 일·일정을 켜면 여기에 보여요", size: 13, color: .secondaryLabelColor),
@@ -296,7 +303,7 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
         stack = NSStackView(views: [topStack, input, bottomStack])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 14, bottom: 14, right: 14)
-        let glass = makeGlass(cornerRadius: 22, frame: root.bounds)
+        let glass = makeGlass(cornerRadius: 22, frame: root.bounds, theme: .current)
         glass.autoresizingMask = [.width, .height]
         stack.autoresizingMask = [.width, .height]
         stack.frame = root.bounds
