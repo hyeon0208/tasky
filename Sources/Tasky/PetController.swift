@@ -44,7 +44,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let b = petView.bodyUnit, f = pet.frame
         return CGRect(x: f.minX + b.minX * f.width, y: f.minY + b.minY * f.height, width: b.width * f.width, height: b.height * f.height)
     }
-    private var pokes = PokeCounter()
     private var lastInteraction = Date()
     private var dragVelocity = CGVector.zero
     private var lastDragTime: Date?
@@ -90,10 +89,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.delegate = self
         petView.bodyColor = bodyColor
         applyCharacter()
-        let menu = NSMenu()
-        // F27 피드백: 오른쪽 클릭 = 핵심 기능 메뉴(AI 작업 알림은 꺼 둠)
-        for (title, run) in coreMenuItems() { menu.addItem(title.isEmpty ? .separator() : ClosureMenuItem(title) { DispatchQueue.main.async(execute: run) }) }
-        petView.menu = menu
         restore(index: index)
         place(animated: false)
         pet.orderFrontRegardless()
@@ -229,9 +224,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func dockHover(_ inside: Bool) {
         dockHoverWork?.cancel()
-        guard inside, !dockPillWanted, !TodayCard.shared.isOpen else { return }   // 오늘 카드가 열려 있으면 알약은 안 띄운다(카드가 더 많이 보여 줌)
+        guard inside, !dockPillWanted, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }   // 오늘 카드·메뉴가 열려 있으면 알약은 안 띄운다
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.spot == .dock, !TodayCard.shared.isOpen else { return }
+            guard let self, self.spot == .dock, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }
             self.dockPillWanted = true
             self.updateDockPill()
             self.watchDockPillLeave()
@@ -255,7 +250,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private func updateDockPill() {
         let first = neighbors().first { $0.spot == .dock && $0.isVisible }
         let mine = spot == .dock && pet.isVisible && (first.map { $0 === self } ?? true)
-        guard mine, dockPillWanted, DockWatch.info.bottom, !TodayCard.shared.isOpen else {
+        guard mine, dockPillWanted, DockWatch.info.bottom, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else {
             if spot != .dock { dockPillWanted = false }
             if let d = dockPill, d.panel.isVisible { d.hide(); setRowKeys(0) }
             return
@@ -493,6 +488,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
     }
 
+    /// F34: 잠 안 자기 켜짐 → 각성 얼굴
+    func setAwake(_ on: Bool) { petView.awake = on }
+
     func setResting(_ on: Bool) {
         petView.breathing = on
         petView.holdingBowl = on
@@ -501,29 +499,21 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.react(calm)
     }
 
-    /// F27 피드백: 두 번 누르기 → 오늘 카드(빠른 실행은 원형 메뉴·단축키로)
+    /// F27 피드백: 두 번 누르기 → 오늘 카드. F34: 누를 때 만세 동작은 뺐다(사용자 결정 2026-12-05, 방해됨)
     func petDoubleClicked() {
         touched()
         stopMoving()
-        petView.react(.click)
         if petView.island?.expanded == true { place(animated: false) }
         openToday()
     }
 
-    /// 오른쪽 클릭 메뉴: 자주 쓰는 기능("" = 구분선)
-    private func coreMenuItems() -> [(String, () -> Void)] {
-        [("오늘 카드", { [weak self] in self?.openToday() }),
-         ("빠른 실행", { [weak self] in self?.openQuickRun() }),
-         ("할 일 창", { TaskWindow.shared.open() }),
-         ("", {}),
-         ("폴더 서랍", { [weak self] in self?.openDrawer(pinned: false) }),
-         ("오늘 찍은 캡처", { [weak self] in self?.openCaptureStrip() }),
-         ("영역 캡처", { Capture.shared.take(.area) }),
-         ("클립보드 기록", { ClipWindow.shared.open() }),
-         ("", {}),
-         ("잠 안 자기 켜기·끄기", { Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes) }),
-         ("빼꼼", { [weak self] in self?.togglePeek() }),
-         ("설정…", { [weak self] in self?.openSettings() })]
+    /// F34: 오른쪽 클릭 = 세로 메뉴(사용자 결정 2026-12-05)
+    func petRightClicked() {
+        if !DrawerStore.shared.pinned, drawer != nil { closeDrawer() }
+        touched()
+        stopMoving()
+        if petView.island?.expanded == true { place(animated: false) }
+        toggleMenu()
     }
 
     /// F27 10번: 원형 메뉴 '캡처' — 오늘 찍은 캡처 띠
@@ -532,45 +522,69 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 빠른 실행(4단계에서 명령 바). 그 전까지는 한 줄 입력이 있는 할 일 창을 연다.
     func openQuickRun() { QuickRunWindow.shared.open() }
 
+    /// F34: 왼쪽 한 번 누르기 = 설정에서 고른 동작(기본 오늘 카드, 사용자 결정 2026-12-05). 만세·삐침 동작 없음
     func petClicked() {
         if !DrawerStore.shared.pinned, drawer != nil { closeDrawer() }   // 펫을 눌러도 바깥 클릭처럼 닫는다(끌기는 닫지 않고 함께 움직임)
         touched()
         stopMoving()
-        if petView.showsCharacter, pokes.poke() { petView.react(.sulk); return }
-        petView.react(.click)
         if petView.island?.expanded == true { place(animated: false) }
-        openToday()   // shortcut: 세로 메뉴(F34 8단계) 전까지 한 번 누르기 = 오늘 카드
+        let id = ClickAction.current
+        if id == ClickAction.menu { toggleMenu(); return }
+        if id == "today", TodayCard.shared.isOpen { TodayCard.shared.close(); return }
+        MenuList.shared.close()
+        menuGroups.joined().first { $0.id == id }?.action?() ?? openToday()
     }
 
-    /// F26: 한 번 누르기 = 오늘 카드. 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다
-    private func openToday() {
+    /// 오늘 카드(세로 메뉴·두 번 누르기·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
+    private func openToday(typing: Bool = false) {
         TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
         TodayCard.shared.footer = [("설정", { [weak self] in self?.openSettings() })]
-        if TodayCard.shared.isOpen { TodayCard.shared.close(); return }
-        if spot == .dock { dockHoverWork?.cancel(); dockPillWanted = false; updateDockPill() }   // F34: 카드를 열면 Dock 알약은 숨긴다
-        TodayCard.shared.onClose = {}
-        TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet, growFrom: nil)
+        MenuList.shared.close()   // 열린 것은 앱 전체에서 하나
+        if TodayCard.shared.isOpen, !typing { TodayCard.shared.close(); return }
+        hideDockPill()
+        if !TodayCard.shared.isOpen {
+            TodayCard.shared.onClose = {}
+            // F34: 메뉴처럼 자리마다 여는 방향(Dock = 곰 머리 위, 사용자 결정 2026-12-05)
+            TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet, growFrom: nil,
+                                  placer: { [weak self] size in
+                                      guard let self else { return nil }
+                                      return MenuPlace.frame(spot: self.spot, body: self.bodyFrame, size: size, in: self.screen.visibleFrame)
+                                  })
+        }
+        if typing { TodayCard.shared.focusInput() }
     }
 
-    /// 원형 메뉴 아이콘 크림색 한 색(media/design/tasky/ring-colors, 2026-11-06)
-    static let ringCream = NSColor(srgbRed: 0xF6 / 255.0, green: 0xEE / 255.0, blue: 0xDC / 255.0, alpha: 1)
+    /// F34 세로 메뉴 칸(design 0-1③ + plan Q3: 원형 칸 기능은 둘째 묶음). id는 F21 칸 순서 저장 이름(옛 원형 칸 id 그대로)
+    private var menuGroups: [[MenuList.Item]] {
+        [[MenuList.Item(id: "today", title: "투데이뷰", symbol: "list.bullet") { [weak self] in self?.openToday() },
+          MenuList.Item(id: "board", title: "작업 보드", symbol: "square.grid.3x2", action: nil),   // 10단계
+          MenuList.Item(id: "write", title: "할 일 적기", symbol: "plus") { [weak self] in self?.openToday(typing: true) },
+          MenuList.Item(id: "focus", title: "집중", symbol: "timer", action: nil)],   // 12단계
+         [MenuList.Item(id: "quickrun", title: "빠른 실행", symbol: "bolt") { [weak self] in self?.openQuickRun() },
+          MenuList.Item(id: "drawer", title: "폴더 서랍", symbol: "folder") { [weak self] in self?.openDrawer(pinned: false) },
+          MenuList.Item(id: "capture", title: "캡처", symbol: "camera.viewfinder") { [weak self] in self?.openCaptureStrip() },
+          MenuList.Item(id: "awake", title: Awake.shared.isOn ? "잠 안 자기 끄기" : "잠 안 자기", symbol: "cup.and.saucer") {
+              Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
+          },
+          MenuList.Item(id: "pet", title: "펫 꺼내기", symbol: "pawprint", action: nil),   // 12단계 펫 모드
+          MenuList.Item(id: "settings", title: "설정…", symbol: "gearshape") { [weak self] in self?.openSettings() }]]
+    }
 
-    /// F27 3번 A: 반원 6칸(오늘 카드·빠른 실행·폴더 서랍·캡처·작업 목록·잠 안 자기). 이름표는 가리킨 칸 하나만.
-    /// 빼꼼·그 사이 소식·설정은 메뉴 막대에서.
-    private var mainSlots: [Slot] {
-        let slots = [
-            Slot(title: pendingTasks.isEmpty ? "오늘 카드" : "오늘 카드 · 할 일 \(pendingTasks.count)", symbol: "ring-today", badge: pendingTasks.isEmpty ? nil : pendingTasks.count, id: "today", color: Self.ringCream) { [weak self] in self?.openToday() },
-            Slot(title: "빠른 실행", symbol: "ring-quick", id: "quickrun", color: Self.ringCream) { [weak self] in self?.openQuickRun() },
-            Slot(title: "폴더 서랍", symbol: "ring-drawer", id: "drawer", color: Self.ringCream) { [weak self] in self?.openDrawer(pinned: false) },
-            Slot(title: "캡처", symbol: "ring-capture", id: "capture", color: Self.ringCream) { [weak self] in self?.openCaptureStrip() },
-            Slot(title: Awake.shared.isOn ? "잠 안 자기 켜짐" : "잠 안 자기", symbol: "ring-awake", id: "awake", color: Self.ringCream) {
-                Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
-            },
-            Slot(title: "설정", symbol: "ring-settings", id: "settings", color: Self.ringCream) { [weak self] in self?.openSettings() },
-        ]
-        // F21: 사용자가 옮긴 순서
-        let order = RingOrder.apply(saved: UserDefaults.standard.stringArray(forKey: RingOrder.key) ?? [], ids: slots.map(\.id))
-        return order.compactMap { id in slots.first { $0.id == id } }
+    /// F34 8단계: 한 번 누르기 = 세로 메뉴(여는 방향은 자리마다)
+    private func toggleMenu() {
+        if TodayCard.shared.isOpen { TodayCard.shared.close() }
+        let wasOpen = MenuList.shared.isOpen && MenuList.shared.owner === self
+        MenuList.shared.toggle(owner: self, window: pet, groups: menuGroups) { [weak self] size in
+            guard let self else { return .zero }
+            return MenuPlace.frame(spot: self.spot, body: self.bodyFrame, size: size, in: self.screen.visibleFrame)
+        }
+        if !wasOpen, MenuList.shared.isOpen { hideDockPill() }
+    }
+
+    /// 메뉴·오늘 카드가 열리면 Dock 알약은 숨긴다(열린 것이 더 많이 보여 줌)
+    private func hideDockPill() {
+        guard spot == .dock else { return }
+        dockHoverWork?.cancel(); dockPillWanted = false; updateDockPill()
     }
 
     // MARK: 드롭 변환
@@ -879,8 +893,11 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 // F26: 싱잉볼은 꺼 둠(원형 메뉴에서도 뺐다) — 소리 크기 설정도 숨긴다
                 [label("보이는 방식"), popup(["곰과 알약", "메뉴 막대만"], selected: App.petsHidden ? 1 : 0) { App.petsHidden = $0 == 1 },
                  hint("메뉴 막대만: 곰을 숨기고 화면 맨 위 메뉴 막대에 할 일 수·다음 일정을 보여 줘요. 기능은 메뉴 막대 아이콘에서 써요.")],
+                [label("곰 누르기"), popup(ClickAction.choices.map(\.title), selected: ClickAction.choices.firstIndex { $0.id == ClickAction.current } ?? 0) {
+                    ClickAction.current = ClickAction.choices[$0].id },
+                 hint("왼쪽 한 번 누르면 할 일. 오른쪽 클릭은 늘 메뉴, 두 번 누르기는 투데이뷰예요.")],
                 [label("테마"), popup(Theme.allCases.map(\.title), selected: Theme.allCases.firstIndex(of: Theme.current) ?? 0) { Theme.current = Theme.allCases[$0] },
-                 hint("알약 바·오늘 카드에 함께 적용돼요")],
+                 hint("알약 바·투데이뷰에 함께 적용돼요")],
                 [label("24시간제로 보기"), check(ClockMode.hour24) { ClockMode.hour24 = $0 }],
                 // F26: 작업 구슬은 꺼 둠(머리 위 칩으로 대신): 펫 위에 작업 구슬 설정
                 [label("초까지 보기"), check(ClockMode.showSeconds) { ClockMode.showSeconds = $0 }],
@@ -952,7 +969,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("클립보드 기록"), NSTextField(labelWithString: ClipWatcher.enabled ? HotKey.title() : "꺼짐")],
                 [label("화면 캡처"), NSTextField(labelWithString: Capture.enabled ? CaptureMode.allCases.compactMap { m in m.key.map { m.title + " " + HotKey.title(keyCode: $0.code, modifiers: $0.mods) } }.joined(separator: " · ") : "꺼짐")],
                 [label("창 정리"), NSTextField(labelWithString: SnapController.enabled ? "⌃⌥를 누르고 있으면 도움말" : "꺼짐")],
-                [label("곰"), NSTextField(labelWithString: "누르기: 오늘 카드 · 오른쪽 클릭: 기능 메뉴")],
+                [label("곰"), NSTextField(labelWithString: "누르기: 투데이뷰 · 오른쪽 클릭: 기능 메뉴")],
             ])])),
         ]
         let tabView = SettingsTabs(tabs: tabs)
@@ -1252,13 +1269,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             [label("할 일"), SettingsTabs.toggle(TaskStore.remindersOn) { on in store.setEnabled(.reminder, on) { refresh() } }, note("Tasky의 할 일은 Mac에 들어 있는 '미리 알림' 앱에 저장돼요. 그래서 iPhone 미리 알림에도 똑같이 보여요. 켜면 '미리 알림' 권한을 물어요.")],
             [NSView(), NSStackView(views: [remStatus, remOpen])],
             [label("할 일 저장할 목록"), remList],
-            [NSView(), note("'미리 알림' 앱에는 '미리 알림'·'업무'처럼 목록이 여러 개 있을 수 있어요. 오늘 카드나 빠른 실행에서 새 할 일을 적으면 여기서 고른 목록에 들어가요. 할 일을 보여 줄 때는 모든 목록을 함께 보여 줘요.")],
+            [NSView(), note("'미리 알림' 앱에는 '미리 알림'·'업무'처럼 목록이 여러 개 있을 수 있어요. 투데이뷰나 빠른 실행에서 새 할 일을 적으면 여기서 고른 목록에 들어가요. 할 일을 보여 줄 때는 모든 목록을 함께 보여 줘요.")],
             [label("일정"), SettingsTabs.toggle(TaskStore.eventsOn) { on in store.setEnabled(.event, on) { refresh() } }, note("일정은 Mac의 '캘린더' 앱(iCloud·Google 계정 포함)에서 읽고 저장해요. 켜면 '캘린더' 권한을 물어요.")],
             [NSView(), NSStackView(views: [evStatus, evOpen])],
             [label("일정 저장할 캘린더"), evList],
             [NSView(), note("'캘린더' 앱에는 '집'·'직장'·Google 계정처럼 캘린더가 여러 개 있어요. 시간이 있는 입력(예: 내일 3시 치과)은 일정으로 저장되는데, 그때 들어갈 캘린더를 고르는 곳이에요. 볼 때는 모든 캘린더를 함께 보여 줘요.")],
             [label("일정 볼 기간"), choice((1...7).map { $0 == 1 ? "오늘만" : "오늘부터 \($0)일 이내" }, selected: TaskStore.eventDays - 1) { TaskStore.eventDays = $0 + 1 }],
-            [NSView(), note("오늘 카드의 '일정' 칸에 보일 일정 범위예요. 예: '오늘부터 7일 이내'면 오늘을 포함해 7일 안의 일정이 보여요. 할 일 창은 이 설정과 상관없이 오늘과 다음 일정이 있는 날까지만 보여 줘요.")],
+            [NSView(), note("투데이뷰의 '일정' 칸에 보일 일정 범위예요. 예: '오늘부터 7일 이내'면 오늘을 포함해 7일 안의 일정이 보여요. 할 일 창은 이 설정과 상관없이 오늘과 다음 일정이 있는 날까지만 보여 줘요.")],
             [label("할 일 알려 주기"), choice(nudges.map { $0 == 0 ? "끄기" : "\($0)분마다" }, selected: nudges.firstIndex(of: TaskStore.nudgeMinutes) ?? 3) { TaskStore.nudgeMinutes = nudges[$0] }],
             [NSView(), note("일정은 1시간 전에 알리고(다시 알려 줄 시간은 알림에서 고름), '알겠어요(알림 끄기)'를 누르지 않았으면 시작할 때 한 번 더 알려 줘요. 남은 할 일은 정한 간격마다 곰 옆에 알려 줘요. macOS 집중 모드가 켜져 있으면 띄우지 않아요.")],
             [label("알릴 때 소리"), SettingsTabs.toggle(TaskStore.soundOn) { TaskStore.soundOn = $0 }],
@@ -1625,6 +1642,7 @@ final class App: NSObject {
         let pet = PetController(id: id, index: index)
         pet.onBowl = { [weak self] in self?.openBowl(from: $0) }
         pet.neighbors = { [weak self] in self?.pets ?? [] }
+        pet.setAwake(Awake.shared.isOn)
         pets.append(pet)
     }
 
@@ -1698,7 +1716,7 @@ final class App: NSObject {
         bearIcon = logo
         let menu = statusMenu
         // F26: 맨 위 — 오늘 보기(할 일 수·다음 일정), 빠른 실행
-        let today = ClosureMenuItem("오늘 보기") { [weak self] in
+        let today = ClosureMenuItem("투데이뷰") { [weak self] in
             DispatchQueue.main.async { self?.openTodayFromMenuBar() }   // 메뉴가 닫힌 뒤 연다
         }
         menu.addItem(today)
@@ -1825,7 +1843,7 @@ final class App: NSObject {
     /// '오늘 보기 — 할 일 3 · 2:00 치과', 빠른 실행 옆에 지금 단축키. 오늘 카드는 메뉴 막대만일 때만(펫이면 곰을 누르면 된다)
     private func refreshTopMenu() {
         let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
-        todayItem?.title = g.menuTitle.isEmpty ? "오늘 보기" : "오늘 보기 — " + g.menuTitle
+        todayItem?.title = g.menuTitle.isEmpty ? "투데이뷰" : "투데이뷰 — " + g.menuTitle
         todayItem?.isHidden = !App.petsHidden
         quickRunItem?.title = QuickRun.keyTitle.isEmpty ? "빠른 실행" : "빠른 실행  " + QuickRun.keyTitle
         let pet = pets.first { $0.isVisible }
@@ -1848,6 +1866,7 @@ final class App: NSObject {
     }
 
     private func awakeChanged() {
+        pets.forEach { $0.setAwake(Awake.shared.isOn) }   // F34: 곰 얼굴도 각성
         steamTimer?.invalidate(); steamTimer = nil
         guard Awake.shared.isOn else { statusItem.button?.image = bearIcon; return }
         statusItem.button?.image = AwakeIcon.image(bear: bearIcon, steam: 2)

@@ -28,6 +28,8 @@ protocol PetViewDelegate: AnyObject {
     func petClicked()
     /// F26: 두 번 누르기 → 빠른 실행
     func petDoubleClicked()
+    /// F34: 오른쪽 클릭(또는 control+클릭) → 세로 메뉴
+    func petRightClicked()
     /// delta: 누른 곳부터 지금 커서까지(누적)
     func petDragged(by delta: CGVector)
     func petDragEnded()
@@ -45,6 +47,8 @@ final class PetView: NSView {
     var mirrored = false { didSet { needsDisplay = true } }
     /// F34 Dock 자리: 쉬는 동안 빼꼼 그림(머리와 앞발만)을 쓴다
     var peeking = false { didSet { if peeking != oldValue { show() } } }
+    /// F34: 잠 안 자기 켜짐 = 각성 얼굴(평소·시선·깜빡임·졸음 대신, 그림이 있을 때만)
+    var awake = false { didSet { if awake != oldValue { show() } } }
     /// F34 Dock 자리: 창 아래에서 이만큼(pt)은 그리지 않는다. 독은 반투명이라 뒤에 두기만 하면 몸이 비쳐 보여서, 독 윗선 아래를 잘라 낸다
     var clipBelow: CGFloat = 0 {
         didSet {
@@ -304,6 +308,8 @@ final class PetView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.doubleClickWindow, execute: work)
     }
     static let doubleClickWindow: TimeInterval = 0.22
+
+    override func rightMouseDown(with event: NSEvent) { delegate?.petRightClicked() }
     private var pendingClick: DispatchWorkItem?
     private var lastClickUp: TimeInterval = 0
 
@@ -426,6 +432,15 @@ extension PetView {
     private func setFace(_ pose: Pose) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        var pose = pose
+        if awake, island == nil, let c = character {
+            let a: Pose? = switch pose {
+            case .idle, .blink, .lookleft, .lookright, .sleep: .awake
+            case .peek: .awakePeek
+            default: nil
+            }
+            if let a, c.files[a] != nil { pose = a }
+        }
         faceLayer.contents = island != nil ? character?.head : character?.image(pose)   // F34: 알약에서는 머리 그림
         CATransaction.commit()
     }

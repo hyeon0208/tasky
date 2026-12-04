@@ -119,8 +119,13 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
     private var growTop: CGRect?
     var onClose: () -> Void = {}
 
-    func open(near anchor: @escaping () -> CGRect, in v: CGRect, below: Bool, parent: NSWindow?, growFrom: CGRect? = nil) {
+    /// F34: 자리마다 여는 자리를 정하는 계산(nil이면 예전 규칙)
+    private var placer: ((CGSize) -> CGRect?)?
+
+    func open(near anchor: @escaping () -> CGRect, in v: CGRect, below: Bool, parent: NSWindow?, growFrom: CGRect? = nil,
+              placer: ((CGSize) -> CGRect?)? = nil) {
         close()
+        self.placer = placer
         self.growFrom = growFrom
         growTop = growFrom
         self.anchor = anchor; visible = v; self.below = below; problem = nil
@@ -150,6 +155,13 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
         NotificationCenter.default.removeObserver(self, name: TaskStore.changedNote, object: nil)
         NotificationCenter.default.removeObserver(self, name: Theme.changedNote, object: nil)
         panel?.orderOut(nil); panel = nil
+    }
+
+    /// F34 할 일 적기: 열린 카드의 입력에 바로 커서(키 창이 되지만 앱을 앞으로 가져오지는 않음)
+    func focusInput() {
+        guard let panel, !input.isHidden else { return }
+        panel.makeKey()
+        panel.makeFirstResponder(input)
     }
 
     @objc private func changed() { if panel != nil { rebuild() } }
@@ -316,6 +328,7 @@ final class TodayCard: NSObject, NSTextFieldDelegate {
     private var closing = false
 
     private func place(_ size: CGSize) -> CGRect {
+        if let r = placer?(size) { return r }
         if let g = growTop {   // 받침대 윗변에 붙여 아래로(A+F)
             let v = visible
             let x = min(max(g.midX - size.width / 2, v.minX + 8), v.maxX - size.width - 8)

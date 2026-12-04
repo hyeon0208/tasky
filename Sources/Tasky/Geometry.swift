@@ -658,6 +658,24 @@ enum SelfTest {
             check(TaskQueue.recommend(columns: [("A", [q("a", "A", working: true)])], working: []) == nil, "추천: 작업 중인 것은 추천하지 않음")
             check(TaskQueue.defaultMatch([("1", "생활"), ("2", "개발"), ("3", "미리 알림"), ("4", "일")]) == ["4", "2", "1"], "카테고리 기본 연결: 같은 이름 목록(개발 → 개발/프로젝트)")
         }
+        // F34 세로 메뉴(8단계): 여는 방향·화면 안·숫자 키
+        do {
+            let v = CGRect(x: 0, y: 0, width: 1440, height: 875), sz = CGSize(width: 240, height: 300)
+            let dock = MenuPlace.frame(spot: .dock, body: CGRect(x: 1000, y: 70, width: 60, height: 40), size: sz, in: v)
+            check(dock.minY == 116 && dock.midX == 1030, "메뉴: Dock은 곰 위로 \(dock)")
+            let top = MenuPlace.frame(spot: .top, body: CGRect(x: 600, y: 840, width: 240, height: 30), size: sz, in: v)
+            check(top.maxY == 834, "메뉴: 위 가장자리는 아래로 \(top)")
+            let mb = MenuPlace.frame(spot: .menuBar, body: CGRect(x: 1400, y: 820, width: 50, height: 50), size: sz, in: v)
+            check(mb.maxY == 814 && mb.maxX == 1432, "메뉴: 메뉴 막대는 아래로, 화면 오른쪽 안 \(mb)")
+            let l = MenuPlace.frame(spot: .left, body: CGRect(x: 0, y: 400, width: 150, height: 30), size: sz, in: v)
+            check(l.minX == 156 && l.maxY == 430, "메뉴: 왼쪽은 오른쪽으로 \(l)")
+            let r = MenuPlace.frame(spot: .right, body: CGRect(x: 1290, y: 100, width: 150, height: 30), size: sz, in: v)
+            check(r.maxX == 1284 && r.minY == 8, "메뉴: 오른쪽은 왼쪽으로, 아래 끝 안 \(r)")
+            let f = MenuPlace.frame(spot: .free, body: CGRect(x: 700, y: 700, width: 80, height: 80), size: sz, in: v)
+            check(f.maxY == 694, "메뉴: 바탕화면 펫은 위가 모자라면 아래로 \(f)")
+            check(MenuList.digit(18) == 0 && MenuList.digit(29) == 9 && MenuList.digit(0) == nil
+                  && MenuList.keyLabel(9) == "0" && MenuList.keyLabel(10) == "", "메뉴 숫자 키: 1~9, 0 = 10번째")
+        }
         // F34 알약 바(7단계): 내용·상태 틴트·경과·머묾
         do {
             var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!

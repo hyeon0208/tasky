@@ -1,17 +1,5 @@
 import AppKit
 
-struct Slot {
-    let title: String
-    let symbol: String
-    /// 숫자 배지(기다리는 작업 수 등)
-    var badge: Int? = nil
-    /// 칸 순서 저장용 이름(F21). 빈 문자열이면 옮길 수 없는 칸
-    var id = ""
-    /// F26: 아이콘 색(없으면 기본 글자색)
-    var color: NSColor? = nil
-    let action: () -> Void
-}
-
 /// F21 칸 순서(세로 메뉴가 이어받음)(순수 계산, 자체 검사 대상)
 enum RingOrder {
     static let key = "ringOrder"

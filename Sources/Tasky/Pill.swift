@@ -152,7 +152,7 @@ enum PillDraw {
                 y -= rowHeight
             }
             let fy = b.minY + footerHeight / 2
-            _ = text("오늘 카드 ⌥⌘T", tiny, soft, x: 14, midY: fy, maxW: 140)
+            _ = text("투데이뷰 ⌥⌘T", tiny, soft, x: 14, midY: fy, maxW: 140)
             _ = text("작업 보드 ⌥⌘B", tiny, soft, x: b.maxX - 14, midY: fy, maxW: 140, right: true)
             return
         }

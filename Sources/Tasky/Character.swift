@@ -7,6 +7,8 @@ enum Pose: String, CaseIterable {
     case idle, blink, sleep, happy, surprised, sad, handup, mouthopen, squish, dangle, walk1, walk2, bowl, grumpy, jump
     /// F34: 커서 쪽 보기(시선), Dock 빼꼼, 메모 들기(정보 보기)
     case lookleft, lookright, peek, note
+    /// F34: 잠 안 자기 켜짐(눈 번쩍, 커피잔) — 평소·빼꼼
+    case awake, awakePeek = "awake-peek"
 
     var korean: String {
         switch self {
@@ -29,6 +31,8 @@ enum Pose: String, CaseIterable {
         case .lookright: "오른쪽보기"
         case .peek: "빼꼼"
         case .note: "메모"
+        case .awake: "각성"
+        case .awakePeek: "각성빼꼼"
         }
     }
 
@@ -38,7 +42,8 @@ enum Pose: String, CaseIterable {
         switch self {
         case .idle: return idleChain
         case .jump: return [.jump, .happy, .idle]
-        case .lookleft, .lookright, .peek, .note: return [self, .idle]
+        case .lookleft, .lookright, .peek, .note, .awake: return [self, .idle]
+        case .awakePeek: return [.awakePeek, .peek, .idle]
         case .walk2: return [.walk2, .walk1] + idleChain
         case .bowl: return [.bowl, .sleep] + idleChain
         case .grumpy: return [.grumpy, .sad] + idleChain
