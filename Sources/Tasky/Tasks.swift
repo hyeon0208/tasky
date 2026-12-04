@@ -327,6 +327,7 @@ final class TaskStore {
                 DispatchQueue.main.async {
                     self.items = (events + list).filter { !self.deleting.contains($0.id) }
                     self.doneItems = doneList.filter { !self.deleting.contains($0.id) }
+                    self.syncWorkingSince()   // F34 알약 경과 시간
                     self.changed()
                 }
             }
@@ -393,6 +394,7 @@ final class TaskStore {
     }
 
     static let changedNote = Notification.Name("TaskyTasksChanged")
+    static let completedNote = Notification.Name("TaskyTaskCompleted")
     /// 창(`onChange`)과 펫 배지(알림)에 함께 알린다
     private func changed() {
         onChange()
@@ -426,6 +428,7 @@ final class TaskStore {
         r.isCompleted = true
         try? store.save(r, commit: true)
         reload()
+        NotificationCenter.default.post(name: Self.completedNote, object: nil, userInfo: ["title": item.title])   // F34 알약 완료 틴트
         DoneToast.show(item.title) { [weak self] in   // F26: 4초 동안 되돌리기
             r.isCompleted = false
             try? self?.store.save(r, commit: true)

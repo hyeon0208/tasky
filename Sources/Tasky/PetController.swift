@@ -1,6 +1,7 @@
 import AppKit
 import EventKit
 import Quartz
+import Carbon
 
 /// 펫 한 마리의 위치·빼꼼 상태, 링, 폴더 서랍, 드롭 변환을 관리한다. 펫마다 하나씩 만든다.
 final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
@@ -106,6 +107,17 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             guard let self else { return }
             if self.spot.hasPill, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
         }
+        // F34: 끝내면 알약이 3초 동안 초록(완료! …)
+        NotificationCenter.default.addObserver(forName: TaskStore.completedNote, object: nil, queue: .main) { [weak self] n in
+            guard let self, self.spot.hasPill else { return }
+            self.doneFlash = ((n.userInfo?["title"] as? String) ?? "", Date())
+            if !self.hovering { self.place(animated: true) }
+            Ticker.once("알약 완료 표시 끝", PillInfo.doneSeconds + 0.05) { [weak self] _ in
+                guard let self else { return }
+                self.doneFlash = nil
+                if self.spot.hasPill, !self.hovering { self.place(animated: true) }
+            }
+        }
         // F34: 테마를 바꾸면 알약 유리·글자색을 다시
         NotificationCenter.default.addObserver(forName: Theme.changedNote, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -152,9 +164,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         var f: CGRect
         if spot.hasPill {   // F20: 위·좌·우 가장자리면 펫 창이 알약이 된다. 호버(out)·새 알림이면 펼침
             let expanded = out > 0 || alertOpen
-            petView.island = islandContent(expanded: expanded)
+            let i = islandContent(expanded: expanded)
+            petView.island = i
             let c = CGPoint(x: origin.x + petSize.width / 2, y: origin.y + petSize.height / 2)
-            f = Geometry.islandFrame(spot: spot, expanded: expanded, center: c, in: screen.visibleFrame, chips: GlanceChips.width(glance))
+            f = Geometry.islandFrame(spot: spot, expanded: expanded, center: c, in: screen.visibleFrame,
+                                     content: PillDraw.contentWidth(i.info, short: i.short), expandedHeight: PillDraw.expandedHeight(i.info))
+            setRowKeys(expanded ? i.info.rows.count : 0)
         } else if spot == .dock {   // F34: 독 뒤에서 빼꼼 그림, 자동 가리기로 숨으면 화면 아래 끝에서 빼꼼
             petView.island = nil
             petView.peeking = petView.character?.files[.peek] != nil
@@ -164,6 +179,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             petView.island = nil
             f = Geometry.frame(size: petSize, origin: origin, spot: spot, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
         }
+        if !spot.hasPill { setRowKeys(0) }
         if spot != .dock { petView.peeking = false }
         petView.mirrored = spot.mirrored
         let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
@@ -187,17 +203,30 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private var alertBorder: NSColor?
     private var alertOpenID = 0
 
-    /// 알약 내용: 시계, 할 일 요약 (F34: 작업 색 점은 AI 작업 알림과 함께 뺐다)
+    /// F34 알약 바 내용(design 100~104): 지금 할 일·경과·작업 중 N·다음 일정, 상태 틴트. 좌·우는 짧은 알약
     private func islandContent(expanded: Bool) -> PetView.Island {
-        var i = PetView.Island(vertical: spot != .top, expanded: expanded,
-                               clock: ClockMode.text(Date(), seconds: false), border: alertBorder)
-        i.glance = glance
-        i.dark = Theme.current == .dark   // F34: 시스템 모양이 아니라 Tasky 테마
-        let tasks = pendingTasks
-        i.rows = Array((tasks.map(\.title) + (i.glance.next.isEmpty ? [] : [i.glance.next])).prefix(3))
-        i.line = tasks.isEmpty ? "오늘 할 일을 다 했어요" : "할 일 \(tasks.count)개 남았어요"
-        i.lineColor = tasks.isEmpty ? .secondaryLabelColor : .systemOrange
-        return i
+        let store = TaskStore.shared
+        let info = PillInfo.make(items: TaskStore.anyOn ? store.items : [], since: store.workingSince,
+                                 category: { store.categoryName($0) }, done: doneFlash, now: Date())
+        return PetView.Island(info: info, expanded: expanded, short: spot != .top, dark: Theme.current == .dark, border: alertBorder)
+    }
+
+    /// 완료 순간 초록 틴트(3초)
+    private var doneFlash: (title: String, at: Date)?
+
+    /// 펼친 동안만 ⌘1~N = 작업 중 N번째 끝내기(접으면 바로 푼다, 권한 없음)
+    private var rowKeys = 0
+    private func setRowKeys(_ n: Int) {
+        guard n != rowKeys else { return }
+        for k in 0..<TaskQueue.limit { HotKey.shared.remove(id: 300 + UInt32(k)) }
+        rowKeys = n
+        let codes = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8]
+        for k in 0..<min(n, codes.count) {
+            _ = HotKey.shared.add(id: 300 + UInt32(k), keyCode: UInt32(codes[k]), modifiers: UInt32(cmdKey)) {
+                let w = TaskStore.shared.working
+                if k < w.count { TaskStore.shared.complete(w[k]) }
+            }
+        }
     }
 
     func petDragged(by delta: CGVector) {
@@ -307,7 +336,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if inside {
             let work = DispatchWorkItem { [weak self] in self?.place(animated: true, out: 1) }
             hoverWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + PillHover.dwell, execute: work)   // F34: 0.4초 머물면 펼침
         } else {
             // 오른쪽·위에 붙은 알약은 펼칠 때 창이 커서 쪽으로 옮겨 가며 나갔다 들어온 신호가 잘못 올 수 있다.
             // 잠깐 기다렸다 커서가 정말 알약 밖일 때만 접는다(안 그러면 펼침·접힘이 반복됨).

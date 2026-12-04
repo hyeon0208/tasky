@@ -89,20 +89,18 @@ enum Geometry {
         return CGRect(x: cx, y: base + show - by - bh, width: size.width, height: size.height)
     }
 
-    /// F20 빼꼼 아일랜드: 붙은 펫 창이 되는 알약. 옆·구석은 세로, 아래는 가로.
-    static func islandSize(spot: Spot, expanded: Bool, chips: CGFloat = 0) -> CGSize {
-        switch (spot == .top, expanded) {
-        case (true, false): CGSize(width: max(96, 40 + chips + 12), height: 30)   // F26: 칩만큼 길어진다
-        case (true, true): CGSize(width: 280, height: 120)    // F27: 아래로 펼치는 '미니 오늘'
-        case (false, false): CGSize(width: 30, height: 96)
-        case (false, true): CGSize(width: 250, height: 150)   // F27: 옆으로 서랍처럼
-        }
+    /// F34 알약 바(design 100~102): 위·좌·우 모두 가로 알약. 접힘은 글 길이만큼(위 최대 460, 좌·우 짧은 알약 최대 180),
+    /// 펼침은 작업 중 목록 높이(`expandedHeight`)
+    static func islandSize(spot: Spot, expanded: Bool, content: CGFloat = 0, expandedHeight: CGFloat = 102) -> CGSize {
+        if expanded { return CGSize(width: PillDraw.expandedWidth, height: expandedHeight) }
+        let w = 8 + PillDraw.iconSlot + 8 + content + 14
+        return CGSize(width: min(max(96, ceil(w)), spot == .top ? 460 : 180), height: 30)
     }
 
     /// 화면 끝에서 4pt 안쪽. 펼쳐도 같은 끝에 붙은 채 안쪽으로 커진다. `center`는 붙기 전 펫 가운데(끝을 따라가는 자리).
-    static func islandFrame(spot: Spot, expanded: Bool, center c: CGPoint, in v: CGRect, chips: CGFloat = 0) -> CGRect {
+    static func islandFrame(spot: Spot, expanded: Bool, center c: CGPoint, in v: CGRect, content: CGFloat = 0, expandedHeight: CGFloat = 102) -> CGRect {
         let inset: CGFloat = 4
-        var s = islandSize(spot: spot, expanded: expanded, chips: chips)
+        var s = islandSize(spot: spot, expanded: expanded, content: content, expandedHeight: expandedHeight)
         s = CGSize(width: min(s.width, v.width - inset * 2), height: min(s.height, v.height - inset * 2))
         let clampX = min(max(c.x - s.width / 2, v.minX + inset), v.maxX - inset - s.width)
         let clampY = min(max(c.y - s.height / 2, v.minY + inset), v.maxY - inset - s.height)
@@ -369,11 +367,12 @@ enum SelfTest {
         // F20 빼꼼 아일랜드
         do {
             let v = CGRect(x: 0, y: 0, width: 1440, height: 900), c = CGPoint(x: 30, y: 450)
-            check(Geometry.islandFrame(spot: .left, expanded: false, center: c, in: v) == CGRect(x: 4, y: 402, width: 30, height: 96), "아일랜드 왼쪽 접힘")
-            let t = Geometry.islandFrame(spot: .top, expanded: true, center: CGPoint(x: 720, y: 890), in: v)
-            check(t.maxY == 896 && t.width == 280, "아일랜드 위 가로, 펼쳐도 위 끝(아래로 미니 오늘)")
+            check(Geometry.islandFrame(spot: .left, expanded: false, center: c, in: v) == CGRect(x: 4, y: 435, width: 96, height: 30), "알약 왼쪽 접힘: 가로 짧은 알약")
+            check(Geometry.islandSize(spot: .left, expanded: false, content: 500).width == 180 && Geometry.islandSize(spot: .top, expanded: false, content: 900).width == 460, "알약 최대 길이: 좌·우 180, 위 460")
+            let t = Geometry.islandFrame(spot: .top, expanded: true, center: CGPoint(x: 720, y: 890), in: v, expandedHeight: 162)
+            check(t.maxY == 896 && t.width == PillDraw.expandedWidth && t.height == 162, "알약 위 펼침: 위 끝에 붙은 채 아래로")
             let e = Geometry.islandFrame(spot: .left, expanded: true, center: c, in: v)
-            check(e.minX == 4 && e.size == CGSize(width: 250, height: 150), "아일랜드 왼쪽 펼침은 같은 끝(옆으로 서랍처럼)")
+            check(e.minX == 4 && e.width == PillDraw.expandedWidth, "알약 왼쪽 펼침은 같은 끝에서 안쪽으로")
             let r = Geometry.islandFrame(spot: .right, expanded: true, center: CGPoint(x: 1400, y: 450), in: v)
             check(r.maxX == 1436, "아일랜드 오른쪽 펼침은 오른쪽 끝")
             let top = Geometry.islandFrame(spot: .right, expanded: true, center: CGPoint(x: 1400, y: 899), in: v)
@@ -659,6 +658,33 @@ enum SelfTest {
             check(TaskQueue.recommend(columns: [("A", [q("a", "A", working: true)])], working: []) == nil, "추천: 작업 중인 것은 추천하지 않음")
             check(TaskQueue.defaultMatch([("1", "생활"), ("2", "개발"), ("3", "미리 알림"), ("4", "일")]) == ["4", "2", "1"], "카테고리 기본 연결: 같은 이름 목록(개발 → 개발/프로젝트)")
         }
+        // F34 알약 바(7단계): 내용·상태 틴트·경과·머묾
+        do {
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
+            let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 3, hour: 18, minute: 0))!
+            func w(_ id: String, list: String? = "A") -> TaskItem { TaskItem(id: id, title: id, date: nil, hasTime: false, isEvent: false, listID: list, working: true) }
+            func ev(_ id: String, _ min: Double) -> TaskItem { TaskItem(id: id, title: id, date: now.addingTimeInterval(min * 60), hasTime: true, isEvent: true) }
+            let since = ["시안": now.addingTimeInterval(-25 * 60), "견적": now.addingTimeInterval(-26 * 3600)]
+            let cat: (String?) -> String? = { $0 == "A" ? "개발" : nil }
+            let p = PillInfo.make(items: [w("시안"), w("견적", list: "B"), ev("리뷰", 30)], since: since, category: cat, done: nil, now: now, calendar: cal)
+            check(p.tint == .none && p.title == "시안" && p.subs == ["25분", "작업 중 2", "18:30"] && p.count == 2, "알약 접힘: 지금 할 일·경과·작업 중 N·다음 일정 \(p.subs)")
+            check(p.header == "작업 중 2" && p.next == "18:30 리뷰 · 30분 뒤" && p.rows.map(\.since) == ["25분", "어제~"] && p.rows.map(\.category) == ["개발", ""], "알약 펼침: 작업 중 목록·다음 일정 \(p.next)")
+            let soon = PillInfo.make(items: [w("시안"), ev("리뷰", 10)], since: since, category: cat, done: nil, now: now, calendar: cal)
+            check(soon.tint == .soon && soon.title == "10분 뒤 리뷰" && soon.subs == ["18:10"], "알약 일정 임박: 10분 전부터 주황")
+            check(PillInfo.make(items: [ev("리뷰", 11)], since: [:], category: cat, done: nil, now: now, calendar: cal).tint == .none, "알약 일정 임박: 11분 전은 아직")
+            let done = PillInfo.make(items: [w("시안"), ev("리뷰", 5)], since: since, category: cat, done: ("견적", now.addingTimeInterval(-1)), now: now, calendar: cal)
+            check(done.tint == .done && done.title == "완료! 견적" && done.subs == ["작업 중 1"], "알약 완료 순간: 초록이 일정 임박보다 먼저")
+            check(PillInfo.make(items: [], since: [:], category: cat, done: ("견적", now.addingTimeInterval(-3)), now: now, calendar: cal).tint == .none, "알약 완료 표시는 3초")
+            let empty = PillInfo.make(items: [], since: [:], category: cat, done: nil, now: now, calendar: cal)
+            check(empty.dim && empty.title == "작업 중인 일이 없어요" && empty.subs == ["⌥⌘N 적기"] && empty.rows.isEmpty, "알약 할 일 없음")
+            check(PillInfo.make(items: (1...10).map { w("t\($0)") }, since: [:], category: cat, done: nil, now: now, calendar: cal).rows.count == 8, "알약 펼침: 최대 8줄(⌘1~8)")
+            check(PillInfo.elapsed(now.addingTimeInterval(-65 * 60), now: now, calendar: cal) == "1:05" && PillInfo.elapsed(now.addingTimeInterval(-3 * 86400), now: now, calendar: cal) == "4일째"
+                  && PillInfo.elapsed(nil, now: now) == "", "알약 경과: 1:05 · N일째 · 모름")
+            let t0 = now
+            check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.2), inside: true), "알약 머묾: 0.2초는 안 펼침")
+            check(PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.4), inside: true), "알약 머묾: 0.4초면 펼침")
+            check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(1), inside: false), "알약 머묾: 지나가면(나감) 안 펼침")
+        }
         // 메뉴 아이콘
         do {
             check(ClockMode.allCases.map(\.title) == ["항상", "갖다대면", "안 봄"], "받침대 보기 3가지")
@@ -799,7 +825,7 @@ enum SelfTest {
             check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)).hasPrefix("5일 뒤 · 11/9"), "빠른 실행: 앞으로 \(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)))")
             let qm = QuickRun.candidates("회의", tasks: items, clips: ["회의록 링크"], now: now, calendar: cal)
             check(qm.first?.kind == .task("c", isEvent: true) && qm.contains { $0.kind == .clip(0) } && qm.last?.kind == .add(title: "회의", date: nil, hasTime: false), "빠른 실행: 검색 → 할 일·클립보드, 맨 뒤 할 일 추가")
-            check(Geometry.islandSize(spot: .top, expanded: false, chips: 200).width > Geometry.islandSize(spot: .top, expanded: false).width, "알약: 칩만큼 길어짐")
+            check(Geometry.islandSize(spot: .top, expanded: false, content: 200).width > Geometry.islandSize(spot: .top, expanded: false).width, "알약: 글만큼 길어짐")
         }
 
         // F34 픽셀 캐릭터: 정수 배율·옛 크기 옮기기·움직임은 그림 픽셀 단위·시선

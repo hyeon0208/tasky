@@ -60,16 +60,13 @@ final class PetView: NSView {
     }
 
     /// F20 빼꼼 아일랜드: 붙었을 때 펫 창이 되는 알약의 내용. nil이면 보통 펫.
+    /// F34 알약 바: 내용(PillInfo), 펼침, 좌·우 짧은 알약, 테마, 알림 테두리
     struct Island: Equatable {
-        var vertical: Bool, expanded: Bool
-        var dots: [NSColor] = [], extra = 0
-        var clock = "", line = "", lineColor: NSColor = .white
-        var border: NSColor?
-        /// F26: 접힌 가로 알약에 칩, 라이트·다크
-        var glance = Glance()
+        var info = PillInfo()
+        var expanded = false
+        var short = false
         var dark = true
-        /// F27 펼친 '미니 오늘' 줄(최대 3): 할 일·다음 일정
-        var rows: [String] = []
+        var border: NSColor?
     }
     var island: Island? {
         didSet {
@@ -86,10 +83,10 @@ final class PetView: NSView {
         guard let i = island else { return bounds }
         // F34: 머리 그림을 칸 안에서 정수 배율로(흐림 방지)
         let backing = window?.backingScaleFactor ?? 2
-        func fit(_ slot: CGFloat) -> CGFloat { character?.head.map { Sprite.headPoints(cropPx: $0.size.width, slot: slot, backing: backing) } ?? slot }
-        if i.vertical && !i.expanded { let s = fit(26); return CGRect(x: (bounds.width - s) / 2, y: bounds.height - 4 - s, width: s, height: s) }
-        let s = fit(i.expanded ? (i.vertical ? 52 : 48) : 26)
-        return CGRect(x: max(4, min(8, (bounds.height - s) / 2)), y: bounds.midY - s / 2, width: s, height: s)
+        let s = character?.head.map { Sprite.headPoints(cropPx: $0.size.width, slot: PillDraw.iconSlot, backing: backing) } ?? PillDraw.iconSlot
+        if i.expanded { return CGRect(x: 14, y: bounds.maxY - PillDraw.headerHeight / 2 - s / 2, width: s, height: s) }
+        let pad = min(8, max(2, (bounds.height - s) / 2))
+        return CGRect(x: i.short && mirrored ? bounds.width - pad - s : pad, y: bounds.midY - s / 2, width: s, height: s)
     }
 
 
@@ -210,7 +207,7 @@ final class PetView: NSView {
         // F28: 콩깍지 그림은 지웠다(캐릭터는 테디 하나)
     }
 
-    /// 유리 알약(유리는 뒤 PetRoot가 깐다) + (접힘) 칩 / (펼침) 시계·작업 한 줄
+    /// 유리 알약(유리는 뒤 PetRoot가 깐다) + 내용(PillDraw)
     private func drawIsland(_ i: Island) {
         let r = bounds.insetBy(dx: 1, dy: 1), radius = min(r.width, r.height, 44) / 2
         let pill = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
@@ -218,73 +215,8 @@ final class PetView: NSView {
             (i.dark ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.97)).setFill()
             pill.fill()
         }
-        let ink = i.dark ? NSColor.white : NSColor(white: 0.1, alpha: 1)
+        PillDraw.draw(i.info, in: bounds, icon: iconRect, expanded: i.expanded, short: i.short, mirrored: mirrored, dark: i.dark)
         if let b = i.border { b.setStroke(); pill.lineWidth = 2; pill.stroke() }
-        let icon = iconRect
-        if i.expanded {
-            // F27 미니 오늘: 시계 · 요약 한 줄 · 할 일/일정 최대 3줄
-            let x = icon.maxX + 10, w = bounds.width - x - 14
-            let para = NSMutableParagraphStyle()
-            para.lineBreakMode = .byTruncatingTail
-            var y = bounds.maxY - 14 - 20
-            NSAttributedString(string: i.clock, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .bold),
-                                                            .foregroundColor: ink])
-                .draw(in: CGRect(x: x, y: y, width: w, height: 20))
-            y -= 17
-            NSAttributedString(string: i.line, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                                                           .foregroundColor: i.lineColor, .paragraphStyle: para])
-                .draw(in: CGRect(x: x, y: y, width: w, height: 15))
-            for row in i.rows {
-                y -= 19
-                guard y > 6 else { break }
-                ink.withAlphaComponent(0.35).setStroke()
-                let c = NSBezierPath(ovalIn: CGRect(x: x, y: y + 3, width: 9, height: 9)); c.lineWidth = 1.2; c.stroke()
-                NSAttributedString(string: row, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium),
-                                                            .foregroundColor: ink.withAlphaComponent(0.85), .paragraphStyle: para])
-                    .draw(in: CGRect(x: x + 16, y: y, width: w - 16, height: 16))
-            }
-            return
-        }
-        // F26: 가로 알약은 칩 줄(할 일 수·다음 일정·상태 점)
-        if !i.vertical {
-            GlanceChips.draw(i.glance, at: CGPoint(x: icon.maxX + 6, y: bounds.midY - GlanceChips.height / 2), dark: i.dark)
-            return
-        }
-        // F28: 옆 세로 알약도 할 일 수·다음 일정 시각을 위에서 아래로(위 알약의 칩과 같은 내용)
-        if i.vertical {
-            var y = icon.minY - 6
-            let accent = i.dark ? NSColor(red: 0.45, green: 0.68, blue: 1, alpha: 1) : NSColor(red: 0.12, green: 0.39, blue: 0.92, alpha: 1)
-            let para = NSMutableParagraphStyle(); para.alignment = .center
-            func item(_ symbol: String, _ text: String, _ color: NSColor) {
-                if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 10, weight: .bold).applying(.init(paletteColors: [color]))) {
-                    y -= 12; img.draw(in: CGRect(x: bounds.midX - 6, y: y, width: 12, height: 12))
-                }
-                y -= 13
-                NSAttributedString(string: text, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold), .foregroundColor: color, .paragraphStyle: para])
-                    .draw(in: CGRect(x: 0, y: y, width: bounds.width, height: 12))
-                y -= 4
-            }
-            if i.glance.showsTasks { item("checkmark.square", "\(i.glance.tasks)", accent) }
-            if let t = i.glance.next.split(separator: " ").first { item("calendar", String(t), ink) }
-            if i.glance.showsTasks || !i.glance.next.isEmpty { return }
-        }
-        let d: CGFloat = 6, step: CGFloat = 10
-        func spot(_ k: Int) -> CGPoint {
-            i.vertical ? CGPoint(x: bounds.midX, y: icon.minY - 10 - CGFloat(k) * step)
-                       : CGPoint(x: icon.maxX + 10 + CGFloat(k) * step, y: bounds.midY)
-        }
-        for (k, c) in i.dots.enumerated() {
-            let p = spot(k)
-            c.setFill()
-            NSBezierPath(ovalIn: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)).fill()
-        }
-        if i.extra > 0 {
-            let t = NSAttributedString(string: "+\(i.extra)", attributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold),
-                                                                         .foregroundColor: ink.withAlphaComponent(0.7)])
-            let p = spot(i.dots.count), sz = t.size()
-            t.draw(at: CGPoint(x: i.vertical ? p.x - sz.width / 2 : p.x - 3, y: p.y - sz.height / 2))
-        }
     }
 
     // MARK: 캐릭터 (F11)
