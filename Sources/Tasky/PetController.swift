@@ -106,16 +106,18 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(forName: TaskStore.changedNote, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             if self.spot.hasPill, !self.hovering { self.place(animated: true) }   // 칩만큼 알약 길이가 바뀐다
+            if self.spot == .dock { self.updateDockPill() }
         }
         // F34: 끝내면 알약이 3초 동안 초록(완료! …)
         NotificationCenter.default.addObserver(forName: TaskStore.completedNote, object: nil, queue: .main) { [weak self] n in
-            guard let self, self.spot.hasPill else { return }
+            guard let self, self.spot.hasPill || self.spot == .dock else { return }
             self.doneFlash = ((n.userInfo?["title"] as? String) ?? "", Date())
-            if !self.hovering { self.place(animated: true) }
+            if self.spot == .dock { self.updateDockPill() } else if !self.hovering { self.place(animated: true) }
             Ticker.once("알약 완료 표시 끝", PillInfo.doneSeconds + 0.05) { [weak self] _ in
                 guard let self else { return }
                 self.doneFlash = nil
                 if self.spot.hasPill, !self.hovering { self.place(animated: true) }
+                if self.spot == .dock { self.updateDockPill() }
             }
         }
         // F34: 테마를 바꾸면 알약 유리·글자색을 다시
@@ -125,11 +127,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             if let i = self.petView.island { self.petView.island = self.islandContent(expanded: i.expanded) }
             (self.pet.contentView as? PetRoot)?.arrange()
             self.petView.needsDisplay = true
+            self.updateDockPill()
         }
         // F26: 칩의 '다음 일정'·남은 수는 시간이 지나면 바뀐다(1분마다 다시 그림)
         chipTimer = Ticker.every("칩 시간 갱신", 60) { [weak self] _ in
             guard let self else { return }
             if self.spot.hasPill, !self.hovering { self.place(animated: true) }
+            if self.spot == .dock { self.updateDockPill() }
         }
         lifeTimers = [
             Ticker.every("졸 시간인지 보기", 30) { [weak self] _ in
@@ -148,6 +152,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         closeDrawer()
         if !visible { closeSettings() }
         if visible { pet.orderFrontRegardless() } else { pet.orderOut(nil) }
+        updateDockPill()
     }
 
     var isVisible: Bool { pet.isVisible }
@@ -179,7 +184,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             petView.island = nil
             f = Geometry.frame(size: petSize, origin: origin, spot: spot, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
         }
-        if !spot.hasPill { setRowKeys(0) }
+        if !spot.hasPill && spot != .dock { setRowKeys(0) }
         if spot != .dock { petView.peeking = false }
         petView.mirrored = spot.mirrored
         let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
@@ -196,6 +201,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         } else {
             pet.setFrame(f, display: true)
         }
+        updateDockPill()
     }
 
     /// 새 알림으로 잠깐 펼친 상태와 알약 테두리 색(커서를 올리면 지운다)
@@ -205,10 +211,68 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     /// F34 알약 바 내용(design 100~104): 지금 할 일·경과·작업 중 N·다음 일정, 상태 틴트. 좌·우는 짧은 알약
     private func islandContent(expanded: Bool) -> PetView.Island {
+        PetView.Island(info: pillInfo(), expanded: expanded, short: spot != .top, dark: Theme.current == .dark, border: alertBorder)
+    }
+
+    private func pillInfo() -> PillInfo {
         let store = TaskStore.shared
-        let info = PillInfo.make(items: TaskStore.anyOn ? store.items : [], since: store.workingSince,
-                                 category: { store.categoryName($0) }, done: doneFlash, now: Date())
-        return PetView.Island(info: info, expanded: expanded, short: spot != .top, dark: Theme.current == .dark, border: alertBorder)
+        return PillInfo.make(items: TaskStore.anyOn ? store.items : [], since: store.workingSince,
+                             category: { store.categoryName($0) }, done: doneFlash, now: Date())
+    }
+
+    /// F34 Dock 자리 알약(design 103): 독에 있는 곰에 커서를 0.3초 올려 두면 곰 머리 위에 뜬다(사용자 결정 2026-12-05).
+    /// 커서가 곰과 알약 둘 다 떠나면 숨긴다. Dock 자리의 첫 펫(자리 캐릭터)만, 옆 독이면 없음
+    private var dockPill: DockPill?
+    private var dockPillWanted = false
+    private var dockHoverWork: DispatchWorkItem?
+    static let dockPillDwell: TimeInterval = 0.3
+
+    private func dockHover(_ inside: Bool) {
+        dockHoverWork?.cancel()
+        guard inside, !dockPillWanted, !TodayCard.shared.isOpen else { return }   // 오늘 카드가 열려 있으면 알약은 안 띄운다(카드가 더 많이 보여 줌)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.spot == .dock, !TodayCard.shared.isOpen else { return }
+            self.dockPillWanted = true
+            self.updateDockPill()
+            self.watchDockPillLeave()
+        }
+        dockHoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dockPillDwell, execute: work)
+    }
+
+    /// 0.25초마다 커서가 곰·알약 위에 있는지 보고, 둘 다 떠나면 숨긴다
+    private func watchDockPillLeave() {
+        Ticker.once("독 알약 떠남 보기", 0.25) { [weak self] _ in
+            guard let self, self.dockPillWanted else { return }
+            let m = NSEvent.mouseLocation
+            let onPill = self.dockPill.map { $0.panel.isVisible && $0.panel.frame.insetBy(dx: -4, dy: -4).contains(m) } ?? false
+            if onPill || self.pet.frame.contains(m) { self.watchDockPillLeave(); return }   // 곰 창(커서 감지 영역과 같음)
+            self.dockPillWanted = false
+            self.updateDockPill()
+        }
+    }
+
+    private func updateDockPill() {
+        let first = neighbors().first { $0.spot == .dock && $0.isVisible }
+        let mine = spot == .dock && pet.isVisible && (first.map { $0 === self } ?? true)
+        guard mine, dockPillWanted, DockWatch.info.bottom, !TodayCard.shared.isOpen else {
+            if spot != .dock { dockPillWanted = false }
+            if let d = dockPill, d.panel.isVisible { d.hide(); setRowKeys(0) }
+            return
+        }
+        let d = dockPill ?? {
+            let d = DockPill()
+            d.onClick = { [weak self] in self?.openToday() }
+            d.onExpand = { [weak self, weak d] on in self?.setRowKeys(on ? d?.info.rows.count ?? 0 : 0) }
+            dockPill = d
+            return d
+        }()
+        d.info = pillInfo()
+        if d.panel.isVisible { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
+        let body = bodyFrame
+        let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
+        let floor = (hiddenDock ? screen.frame.minY : DockWatch.top(of: screen)) + 8
+        d.show(at: CGPoint(x: body.midX, y: max(min(body.maxY, pet.frame.maxY) + 6, floor)), avoiding: .null, in: screen.frame)
     }
 
     /// 완료 순간 초록 틴트(3초)
@@ -331,6 +395,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 self.openDrawer(pinned: false)
             }
         }
+        if spot == .dock { dockHover(inside) }
         guard spot.hasPill, drawer == nil else { return }
         if inside { alertBorder = nil }
         if inside {
@@ -482,6 +547,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
         TodayCard.shared.footer = [("설정", { [weak self] in self?.openSettings() })]
         if TodayCard.shared.isOpen { TodayCard.shared.close(); return }
+        if spot == .dock { dockHoverWork?.cancel(); dockPillWanted = false; updateDockPill() }   // F34: 카드를 열면 Dock 알약은 숨긴다
         TodayCard.shared.onClose = {}
         TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet, growFrom: nil)
     }

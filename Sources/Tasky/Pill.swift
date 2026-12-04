@@ -183,6 +183,126 @@ enum PillDraw {
     }
 }
 
+/// F34 Dock 자리 알약(design 103): 캐릭터는 독 뒤에서 빼꼼, 곰에 커서를 올리면 머리 위에 작은 알약(캐릭터 그림 없이 글만).
+/// 0.4초 머물면 위로 펼침(같은 작업 중 목록), 누르면 오늘 카드.
+final class DockPill: NSView {
+    let panel = FloatingPanel(size: CGSize(width: 160, height: 30))
+    private let glass: LiquidGlassView
+    /// 글 층(유리 위). 부모 draw는 자식 뷰 아래에 그려져 유리에 가려지므로 따로 둔다
+    private final class Content: NSView {
+        var paint: (CGRect) -> Void = { _ in }
+        override func draw(_ dirtyRect: NSRect) { paint(bounds) }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    private let content = Content()
+    var info = PillInfo() { didSet { if info != oldValue { content.needsDisplay = true } } }
+    private(set) var expanded = false
+    var onClick: () -> Void = {}
+    /// 펼침·접힘이 바뀔 때(⌘1~N 단축키를 걸고 풀기)
+    var onExpand: (Bool) -> Void = { _ in }
+    /// 독 위 가운데 기준점(알약 아래 끝 가운데)
+    private var anchor = CGPoint.zero
+    /// 피할 곳(빼꼼 캐릭터). 겹치면 캐릭터 반대쪽 옆으로 비킨다
+    private var avoid = CGRect.null
+    private var hoverWork: DispatchWorkItem?
+    private(set) var hovered = false
+
+    init() {
+        glass = LiquidGlassView(frame: CGRect(x: 0, y: 0, width: 160, height: 30), cornerRadius: 15, theme: .current)
+        super.init(frame: CGRect(x: 0, y: 0, width: 160, height: 30))
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass)
+        content.frame = bounds
+        content.autoresizingMask = [.width, .height]
+        content.paint = { [weak self] b in self?.paint(b) }
+        addSubview(content)
+        panel.contentView = self
+        panel.hasShadow = true
+        // 독 뒤 곰 창(독 − 1)보다 위여야 커서·그림이 곰 창에 가리지 않는다
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func paint(_ b: CGRect) {
+        let icon = CGRect(x: 4, y: b.maxY - (expanded ? PillDraw.headerHeight : b.height) / 2, width: 0, height: 0)
+        PillDraw.draw(info, in: b, icon: icon, expanded: expanded, short: false, mirrored: false, dark: Theme.current == .dark)
+    }
+
+    /// 접힌 크기(글만큼, 최대 360)
+    private var collapsedSize: CGSize { CGSize(width: min(360, max(120, ceil(PillDraw.contentWidth(info, short: false) + 26))), height: 30) }
+    private var expandedSize: CGSize { CGSize(width: PillDraw.expandedWidth, height: PillDraw.expandedHeight(info)) }
+
+    /// `bottomCenter`: 알약 아래 끝 가운데(독 윗선 위). 화면 안으로 맞춘다
+    func show(at bottomCenter: CGPoint, avoiding: CGRect, in screen: CGRect) {
+        anchor = bottomCenter
+        avoid = avoiding
+        glass.theme = .current
+        appearance = Theme.current.appearance
+        layoutPanel(in: screen, animated: panel.isVisible)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    func hide() {
+        hoverWork?.cancel()
+        hovered = false
+        if expanded { expanded = false; onExpand(false) }
+        panel.orderOut(nil)
+    }
+
+    private var screenFrame = CGRect.zero
+    private func layoutPanel(in screen: CGRect, animated: Bool) {
+        screenFrame = screen
+        let s = expanded ? expandedSize : collapsedSize
+        var x = anchor.x - s.width / 2
+        if !avoid.isNull, x < avoid.maxX + 8, x + s.width > avoid.minX - 8 {   // 캐릭터와 겹치면 옆으로
+            x = avoid.midX >= anchor.x ? avoid.minX - 8 - s.width : avoid.maxX + 8
+        }
+        x = min(max(x, screen.minX + 8), screen.maxX - s.width - 8)
+        let f = panel.backingAlignedRect(CGRect(x: x, y: anchor.y, width: s.width, height: s.height), options: .alignAllEdgesNearest)
+        glass.cornerRadius = expanded ? 20 : s.height / 2
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().setFrame(f, display: true) }
+        } else { panel.setFrame(f, display: true) }
+        content.needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseUp(with event: NSEvent) { onClick() }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        hoverWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.setExpanded(true) }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + PillHover.dwell, execute: work)
+    }
+    override func mouseExited(with event: NSEvent) {
+        hoverWork?.cancel()
+        collapseWhenOutside()
+    }
+    /// 펼치며 창이 커질 때 나갔다 들어온 신호가 올 수 있어, 커서가 정말 밖일 때만 접는다
+    private func collapseWhenOutside() {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if self.panel.frame.contains(NSEvent.mouseLocation) { self.collapseWhenOutside(); return }
+            self.hovered = false
+            self.setExpanded(false)
+        }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+    private func setExpanded(_ on: Bool) {
+        guard on != expanded, panel.isVisible else { return }
+        expanded = on
+        layoutPanel(in: screenFrame, animated: true)
+        onExpand(on)
+    }
+}
+
 extension TaskStore {
     /// 작업 중으로 꺼낸 시각(맥에만). 아이폰에서 표시한 것은 처음 본 때부터 잰다
     static let sinceKey = "workingSince"
