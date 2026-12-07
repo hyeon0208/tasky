@@ -676,6 +676,32 @@ enum SelfTest {
             check(MenuList.digit(18) == 0 && MenuList.digit(29) == 9 && MenuList.digit(0) == nil
                   && MenuList.keyLabel(9) == "0" && MenuList.keyLabel(10) == "", "메뉴 숫자 키: 1~9, 0 = 10번째")
         }
+        // F34 투데이뷰 v3(9단계): 오늘 시간순·"지금" 선·어제 못 끝낸 일·입력 칩
+        do {
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
+            let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 18, minute: 20))!
+            let day = cal.startOfDay(for: now)
+            func task(_ id: String, _ h: Double?, timed: Bool = true, working: Bool = false, list: String? = "A") -> TaskItem {
+                TaskItem(id: id, title: id, date: h.map { day.addingTimeInterval($0 * 3600) }, hasTime: timed, isEvent: false, listID: list, working: working)
+            }
+            func ev(_ id: String, _ h: Double, timed: Bool = true) -> TaskItem { TaskItem(id: id, title: id, date: day.addingTimeInterval(h * 3600), hasTime: timed, isEvent: true) }
+            let items = [ev("운동", 21), task("회고", 20), ev("리뷰", 18.5), task("은행", 0, timed: false), ev("아침", 9), ev("휴가", 0, timed: false),
+                         task("시안", nil, working: true), task("작업중오늘", 19, working: true), task("큐", nil), task("어제것", -5), ev("내일", 30), task("내일할일", 26)]
+            let cat: (String?) -> String? = { $0 == "A" ? "생활" : nil }
+            let l = TodayList.make(items: items, category: cat, now: now, calendar: cal)
+            check(l.rows.map(\.id) == ["은행", "휴가", "아침", "리뷰", "회고", "운동"], "투데이뷰 오늘: 시각 없는 것 먼저, 시각순, 작업 중·큐·어제·내일 뺌 \(l.rows.map(\.id))")
+            check(l.nowIndex == 3, "투데이뷰 지금 선: 지난 일정(9:00) 뒤, 18:30 앞 \(l.nowIndex)")
+            check(l.rows.map(\.time) == ["오늘", "종일", "9:00", "18:30", "20:00", "21:00"], "투데이뷰 시각 칸 \(l.rows.map(\.time))")
+            check(l.rows[3].note == "10분 뒤" && l.rows[4].note == "마감" && l.rows[5].note == "" && l.rows[0].category == "생활" && l.rows[1].category == "",
+                  "투데이뷰 오른쪽 글·카테고리")
+            check(TodayList.make(items: [ev("a", 9)], category: cat, now: now, calendar: cal).nowIndex == 1, "투데이뷰 지금 선: 다 지났으면 맨 끝")
+            check(TodayList.overdue(items, now: now, calendar: cal).map(\.id) == ["어제것"], "투데이뷰 어제 못 끝낸 일")
+            let r = QuickParse.Result(title: "견적서", date: day.addingTimeInterval(86400 * 2 + 15 * 3600), hasTime: true)
+            check(TodayList.chip(r, .deadline, queueCategory: nil, calendar: cal) == "할 일 · 마감 12/5 15:00"
+                  && TodayList.chip(r, .event, queueCategory: nil, calendar: cal) == "일정 · 12/5 15:00"
+                  && TodayList.chip(QuickParse.Result(title: "은행", date: nil, hasTime: false), .queue, queueCategory: "생활", calendar: cal) == "생활 · 큐",
+                  "투데이뷰 입력 칩 글")
+        }
         // F34 알약 바(7단계): 내용·상태 틴트·경과·머묾
         do {
             var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!

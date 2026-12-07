@@ -538,7 +538,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 오늘 카드(세로 메뉴·두 번 누르기·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
     private func openToday(typing: Bool = false) {
         TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
-        TodayCard.shared.footer = [("설정", { [weak self] in self?.openSettings() })]
+        TodayCard.shared.mascot = petView.character?.image(.happy)
         MenuList.shared.close()   // 열린 것은 앱 전체에서 하나
         if TodayCard.shared.isOpen, !typing { TodayCard.shared.close(); return }
         hideDockPill()
@@ -1817,7 +1817,7 @@ final class App: NSObject {
     private func openTodayFromMenuBar() {
         guard let bar = App.menuBarAnchor() else { return }
         TodayCard.shared.onOpenSettings = { [weak self] in self?.pets.first?.openSettingsFromMenu() }
-        TodayCard.shared.footer = [("설정", { [weak self] in self?.pets.first?.openSettingsFromMenu() })]
+        TodayCard.shared.mascot = nil
         TodayCard.shared.open(near: { App.menuBarAnchor()?.frame ?? bar.frame }, in: bar.visible, below: true, parent: nil)
     }
 
