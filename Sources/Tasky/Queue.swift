@@ -90,6 +90,19 @@ enum TaskQueue {
         return pick?.items.first { !$0.working }
     }
 
+    /// 작업 보드 끌어 놓기: 놓은 자리(움직인 항목을 뺀 열에서 i번째 앞)의 우선순위 = 바로 위 항목, 맨 위면 바로 아래, 빈 열이면 그대로
+    static func dropPriority(_ list: [TaskItem], at i: Int, keep: TaskPriority) -> TaskPriority {
+        if i > 0, i - 1 < list.count { return list[i - 1].priority }
+        return list.first?.priority ?? keep
+    }
+
+    /// 끌어 놓은 뒤 열 안 순서(ID): 움직인 항목을 빼고 i번째에 끼운다
+    static func dropOrder(_ ids: [String], moving id: String, at i: Int) -> [String] {
+        var out = ids.filter { $0 != id }
+        out.insert(id, at: min(max(i, 0), out.count))
+        return out
+    }
+
     /// 목록 이름 → 카테고리 연결 기본값: 기본 5개 이름과 같은 목록(\"개발\"·\"프로젝트\"도 개발/프로젝트로)
     static func defaultMatch(_ lists: [(id: String, title: String)]) -> [String] {
         defaultCategories.compactMap { name in

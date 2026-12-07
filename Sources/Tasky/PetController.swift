@@ -540,6 +540,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
         TodayCard.shared.mascot = petView.character?.image(.happy)
         MenuList.shared.close()   // 열린 것은 앱 전체에서 하나
+        TaskBoard.shared.close()
         if TodayCard.shared.isOpen, !typing { TodayCard.shared.close(); return }
         hideDockPill()
         if !TodayCard.shared.isOpen {
@@ -557,7 +558,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// F34 세로 메뉴 칸(design 0-1③ + plan Q3: 원형 칸 기능은 둘째 묶음). id는 F21 칸 순서 저장 이름(옛 원형 칸 id 그대로)
     private var menuGroups: [[MenuList.Item]] {
         [[MenuList.Item(id: "today", title: "투데이뷰", symbol: "list.bullet") { [weak self] in self?.openToday() },
-          MenuList.Item(id: "board", title: "작업 보드", symbol: "square.grid.3x2", action: nil),   // 10단계
+          MenuList.Item(id: "board", title: "작업 보드", symbol: "square.grid.3x2") { [weak self] in self?.openBoard() },
           MenuList.Item(id: "write", title: "할 일 적기", symbol: "plus") { [weak self] in self?.openToday(typing: true) },
           MenuList.Item(id: "focus", title: "집중", symbol: "timer", action: nil)],   // 12단계
          [MenuList.Item(id: "quickrun", title: "빠른 실행", symbol: "bolt") { [weak self] in self?.openQuickRun() },
@@ -571,8 +572,16 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     /// F34 8단계: 한 번 누르기 = 세로 메뉴(여는 방향은 자리마다)
+    /// F34 10단계: 작업 보드(화면 가운데 큰 창, 한 번에 하나만)
+    private func openBoard() {
+        if TodayCard.shared.isOpen { TodayCard.shared.close() }
+        TaskBoard.shared.onOpenSettings = { [weak self] in self?.openSettings() }
+        TaskBoard.shared.open(on: screen)
+    }
+
     private func toggleMenu() {
         if TodayCard.shared.isOpen { TodayCard.shared.close() }
+        TaskBoard.shared.close()
         let wasOpen = MenuList.shared.isOpen && MenuList.shared.owner === self
         MenuList.shared.toggle(owner: self, window: pet, groups: menuGroups) { [weak self] size in
             guard let self else { return .zero }

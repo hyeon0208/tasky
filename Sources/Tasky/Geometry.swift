@@ -656,6 +656,10 @@ enum SelfTest {
             check(TaskQueue.recommend(columns: cols, working: [q("w", "A", working: true)])?.id == "c1", "추천: 자리가 빈 카테고리의 맨 위(빈 열은 건너뜀)")
             check(TaskQueue.recommend(columns: cols, working: [q("w", "A", working: true), q("v", "C", working: true)])?.id == "a1", "추천: 다 차 있으면 앞 카테고리 맨 위")
             check(TaskQueue.recommend(columns: [("A", [q("a", "A", working: true)])], working: []) == nil, "추천: 작업 중인 것은 추천하지 않음")
+            let dl = [q("h", "A", .high), q("n1", "A"), q("n2", "A"), q("l", "A", .low)]
+            check(TaskQueue.dropPriority(dl, at: 0, keep: .low) == .high && TaskQueue.dropPriority(dl, at: 2, keep: .low) == .normal
+                  && TaskQueue.dropPriority(dl, at: 4, keep: .high) == .low && TaskQueue.dropPriority([], at: 0, keep: .low) == .low, "보드 놓기 우선순위: 위 항목, 맨 위면 아래, 빈 열은 그대로")
+            check(TaskQueue.dropOrder(["a", "b", "c"], moving: "a", at: 2) == ["b", "c", "a"] && TaskQueue.dropOrder(["a", "b"], moving: "x", at: 9) == ["a", "b", "x"], "보드 놓기 순서")
             check(TaskQueue.defaultMatch([("1", "생활"), ("2", "개발"), ("3", "미리 알림"), ("4", "일")]) == ["4", "2", "1"], "카테고리 기본 연결: 같은 이름 목록(개발 → 개발/프로젝트)")
         }
         // F34 세로 메뉴(8단계): 여는 방향·화면 안·숫자 키
