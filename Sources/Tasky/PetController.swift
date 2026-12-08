@@ -537,6 +537,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     /// 오늘 카드(세로 메뉴·두 번 누르기·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
     private func openToday(typing: Bool = false) {
+        FirstUse.mark(typing ? .write : .today)
         TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
         TodayCard.shared.mascot = petView.character?.image(.happy)
         MenuList.shared.close()   // 열린 것은 앱 전체에서 하나
@@ -574,10 +575,22 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// F34 8단계: 한 번 누르기 = 세로 메뉴(여는 방향은 자리마다)
     /// F34 10단계: 작업 보드(화면 가운데 큰 창, 한 번에 하나만)
     private func openBoard() {
+        FirstUse.mark(.board)
         if TodayCard.shared.isOpen { TodayCard.shared.close() }
         TaskBoard.shared.onOpenSettings = { [weak self] in self?.openSettings() }
         TaskBoard.shared.open(on: screen)
     }
+
+    /// F34 11단계 전역 단축키 · 메뉴 막대 메뉴에서
+    func runShortcut(_ s: AppShortcut) {
+        switch s {
+        case .today: openToday()
+        case .write: openToday(typing: true)
+        case .board: TaskBoard.shared.isOpen ? TaskBoard.shared.close() : openBoard()
+        case .focus: NSSound.beep()   // 12단계
+        }
+    }
+    var headImage: NSImage? { petView.character?.head }
 
     private func toggleMenu() {
         if TodayCard.shared.isOpen { TodayCard.shared.close() }
@@ -974,6 +987,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("집중 모드 상태"), permission(FocusState.available), hint("집중 모드일 때 일정·할 일 알림을 띄우지 않으려고 켜져 있는지만 봐요")],
                 [NSView(), ClosureButton("시스템 설정의 개인정보 보호 열기") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security")!) }],
             ]), ("단축키 한눈에", [
+                [label("투데이뷰·작업 보드·할 일 적기·집중"), NSTextField(labelWithString: AppShortcut.allCases.map { $0.title + " " + $0.statusTitle }.joined(separator: " · ")),
+                 hint("겹침이면 그 키는 Tasky로 오지 않아요. 시스템 설정 > 키보드 > 단축키에서 겹친 키를 끄면 다음 실행부터 걸려요.")],
+                [label("메뉴 막대 설명"), ClosureButton("설명 다시 보기") { FirstUse.reset() }],
                 [label("빠른 실행"), NSTextField(labelWithString: QuickRun.keyTitle.isEmpty ? "꺼짐" : QuickRun.keyTitle)],
                 [label("클립보드 기록"), NSTextField(labelWithString: ClipWatcher.enabled ? HotKey.title() : "꺼짐")],
                 [label("화면 캡처"), NSTextField(labelWithString: Capture.enabled ? CaptureMode.allCases.compactMap { m in m.key.map { m.title + " " + HotKey.title(keyCode: $0.code, modifiers: $0.mods) } }.joined(separator: " · ") : "꺼짐")],
@@ -1569,7 +1585,8 @@ final class App: NSObject {
     private var statusMenu = NSMenu()
     private var bearIcon: NSImage?
     private var awakeItem: NSMenuItem?
-    private var todayItem: NSMenuItem?
+    private let statusHeader = StatusHeaderView()
+    private var featureItems: [AppShortcut: NSMenuItem] = [:]
     private var briefingItem: NSMenuItem?
     private var peekItem: NSMenuItem?
     private var quickRunItem: NSMenuItem?
@@ -1611,6 +1628,8 @@ final class App: NSObject {
             }
         }
         QuickRun.register()
+        for s in [AppShortcut.today, .board, .write] { AppShortcut.actions[s] = { [weak self] in self?.runShortcut(s) } }   // 집중은 12단계
+        AppShortcut.register()
         SnapController.shared.start()   // F15: 켜져 있을 때만 단축키·마우스 감시
         Capture.shared.start()   // F22: 켜져 있을 때만 단축키
         FocusState.start()
@@ -1724,12 +1743,27 @@ final class App: NSObject {
         statusItem.button?.image = logo
         bearIcon = logo
         let menu = statusMenu
-        // F26: 맨 위 — 오늘 보기(할 일 수·다음 일정), 빠른 실행
-        let today = ClosureMenuItem("투데이뷰") { [weak self] in
-            DispatchQueue.main.async { self?.openTodayFromMenuBar() }   // 메뉴가 닫힌 뒤 연다
+        // F34 11단계(design 90·91): 상태 한 줄 → 기능 4개(단축키, 처음엔 설명) → 캐릭터 → 그 밖의 기능 → 설정·끝내기
+        let header = NSMenuItem()
+        header.view = statusHeader
+        menu.addItem(header)
+        menu.addItem(.separator())
+        for s in AppShortcut.allCases {
+            let item = ClosureMenuItem(s.title) { [weak self] in DispatchQueue.main.async { self?.runShortcut(s) } }   // 메뉴가 닫힌 뒤 연다
+            item.image = NSImage(systemSymbolName: s.symbol, accessibilityDescription: nil)
+            item.keyEquivalent = s.menuKey
+            item.keyEquivalentModifierMask = [.option, .command]
+            menu.addItem(item)
+            featureItems[s] = item
         }
-        menu.addItem(today)
-        todayItem = today
+        menu.addItem(.separator())
+        let petOut = NSMenuItem(title: "캐릭터 꺼내기  (준비 중)", action: nil, keyEquivalent: "")   // 12단계 펫 모드
+        petOut.image = NSImage(systemSymbolName: "pawprint", accessibilityDescription: nil)
+        menu.addItem(petOut)
+        let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in self?.pets.first?.openSettingsFromMenu() }
+        change.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: nil)
+        menu.addItem(change)
+        menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("빠른 실행") { DispatchQueue.main.async { QuickRunWindow.shared.open() } })
         quickRunItem = menu.items.last
         let away = ClosureMenuItem("그 사이 소식") { [weak self] in DispatchQueue.main.async { self?.pets.first { $0.isVisible }?.openBriefing() } }
@@ -1823,6 +1857,23 @@ final class App: NSObject {
     }
 
     /// F26 메뉴 막대만: 메뉴 맨 위 '오늘 보기'에서 연다(상태 칸 아래)
+    /// 단축키·메뉴 막대 기능: 펫이 보이면 그 펫에서, 메뉴 막대만 쓰면 상태 칸 아래·화면 가운데에서
+    private func runShortcut(_ s: AppShortcut) {
+        if let pet = pets.first(where: { $0.isVisible }) { return pet.runShortcut(s) }
+        switch s {
+        case .today, .write:
+            FirstUse.mark(s)
+            if TodayCard.shared.isOpen, s == .today { TodayCard.shared.close(); return }
+            if !TodayCard.shared.isOpen { openTodayFromMenuBar() }
+            if s == .write { TodayCard.shared.focusInput() }
+        case .board:
+            FirstUse.mark(s)
+            TaskBoard.shared.onOpenSettings = { [weak self] in self?.pets.first?.openSettingsFromMenu() }
+            TaskBoard.shared.isOpen ? TaskBoard.shared.close() : TaskBoard.shared.open(on: NSScreen.main ?? NSScreen.screens[0])
+        case .focus: NSSound.beep()
+        }
+    }
+
     private func openTodayFromMenuBar() {
         guard let bar = App.menuBarAnchor() else { return }
         TodayCard.shared.onOpenSettings = { [weak self] in self?.pets.first?.openSettingsFromMenu() }
@@ -1852,8 +1903,16 @@ final class App: NSObject {
     /// '오늘 보기 — 할 일 3 · 2:00 치과', 빠른 실행 옆에 지금 단축키. 오늘 카드는 메뉴 막대만일 때만(펫이면 곰을 누르면 된다)
     private func refreshTopMenu() {
         let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
-        todayItem?.title = g.menuTitle.isEmpty ? "투데이뷰" : "투데이뷰 — " + g.menuTitle
-        todayItem?.isHidden = !App.petsHidden
+        _ = g
+        statusHeader.update(head: pets.first?.headImage, items: TaskStore.anyOn ? TaskStore.shared.items : [])
+        for (s, item) in featureItems {
+            let on = AppShortcut.actions[s] != nil
+            item.title = s.title + (on ? "" : "  (준비 중)")
+            item.action = on ? #selector(ClosureMenuItem.run) : nil
+            if #available(macOS 14.4, *) { item.subtitle = FirstUse.isNew(s) ? s.hint : nil }   // 처음 쓸 때만 한 줄 설명
+            // 시스템과 겹친 단축키는 옆에 표시하지 않는다(눌러도 Tasky로 오지 않음)
+            item.keyEquivalent = AppShortcut.status[s] == .ok ? s.menuKey : ""
+        }
         quickRunItem?.title = QuickRun.keyTitle.isEmpty ? "빠른 실행" : "빠른 실행  " + QuickRun.keyTitle
         let pet = pets.first { $0.isVisible }
         let away = pet?.briefing.items.count ?? 0
@@ -1898,7 +1957,7 @@ final class ClosureMenuItem: NSMenuItem {
         target = self
     }
     required init(coder: NSCoder) { fatalError() }
-    @objc private func run() { handler() }
+    @objc func run() { handler() }
 }
 
 private extension NSScreen {
