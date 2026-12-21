@@ -46,14 +46,14 @@ struct PillInfo: Equatable {
             p.tint = .done; p.title = "완료! \(d.title)"; p.subs = ["작업 중 \(working.count)"]
             return p
         }
+        let focusLeft = focusEnd.flatMap { $0 > now ? "집중 \(Int(($0.timeIntervalSince(now) / 60).rounded(.up)))분" : nil }
         if let n = next, let m = mins, m <= soonMinutes {
-            p.tint = .soon; p.title = m > 0 ? "\(lead(m)) 뒤 \(n.title)" : "지금 \(n.title)"; p.subs = [f.string(from: n.date!)]
+            p.tint = .soon; p.title = m > 0 ? "\(lead(m)) 뒤 \(n.title)" : "지금 \(n.title)"; p.subs = (focusLeft.map { [$0] } ?? []) + [f.string(from: n.date!)]
             return p
         }
         let nextTime = next.map { [f.string(from: $0.date!)] } ?? []
-        if let e = focusEnd, e > now {   // 집중 중: 남은 분을 맨 앞에
+        if let left = focusLeft {   // 집중 중: 남은 분을 맨 앞에
             p.tint = .focus
-            let left = "집중 \(Int((e.timeIntervalSince(now) / 60).rounded(.up)))분"
             p.title = working.first?.title ?? left
             p.subs = (working.isEmpty ? [] : [left]) + ["작업 중 \(working.count)"] + nextTime
             return p
@@ -113,7 +113,7 @@ enum InfoMode: String, CaseIterable {
         get { UserDefaults.standard.string(forKey: "infoMode").flatMap(InfoMode.init) ?? .hover }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "infoMode"); NotificationCenter.default.post(name: changed, object: nil) }
     }
-    func shows(hovered: Bool) -> Bool { self == .always || (self == .hover && hovered) }
+    func shows(hovered: Bool, focus: Bool = false) -> Bool { self == .always || (self == .hover && (hovered || focus)) }
 }
 
 /// 알약 그리기(PetView가 부른다). 유리는 뒤 PetRoot가 깔고, 여기서는 틴트·글자만

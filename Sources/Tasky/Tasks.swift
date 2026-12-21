@@ -525,7 +525,7 @@ final class TaskAlerts {
         }
     }
 
-    /// 집중 모드면 띄우지 않는다(F27). 집중 25분(F34) 중이면 모아 두었다 끝날 때 보낸다.
+    /// 집중 모드면 띄우지 않는다(F27). 집중(F34) 중이면 모아 두었다 울릴 때마다 보낸다.
     /// 일정이 시작하는 알림만은 집중 중에도 바로 띄운다(사용자 결정 2026-12-21)
     private func post(_ n: TaskNotice) {
         guard !FocusState.isOn else { return }
@@ -559,11 +559,12 @@ final class TaskAlerts {
         }
     }
 
-    /// 집중이 끝남(그만두기 포함): 모아 둔 알림을 보낸다
+    /// 집중 알림이 울리거나 그만둠: 모아 둔 알림을 보낸다(집중이 켜져 있어도 다시 모으지 않게 바로)
     func releaseHeld() {
         let ids = Set(TaskStore.shared.items.map(\.id)), all = held
         held = []
-        all.compactMap { Self.fresh($0, ids: ids) }.forEach(post)
+        guard !FocusState.isOn else { return }
+        all.compactMap { Self.fresh($0, ids: ids) }.forEach { onDue($0) }
     }
 
     /// 알겠어요(알림 끄기): 이 일정의 남은 알림(시작할 때 포함)을 보내지 않는다
@@ -860,7 +861,8 @@ final class DoneToast {
     static func show(_ title: String, undo: @escaping () -> Void) { show(text: "✓ " + text(title), undo: undo) }
 
     /// `symbol`이 있으면 글 앞에 SF Symbol 아이콘. `underCursor`면 커서 바로 아래(큰 화면에서 맨 아래 가운데는 눈에 안 띈다)
-    static func show(text message: String, symbol: String? = nil, underCursor: Bool = false, undo: (() -> Void)? = nil) {
+    /// `above`: 이 자리(집중 알약)와 겹치지 않게 그 위에
+    static func show(text message: String, symbol: String? = nil, underCursor: Bool = false, above: CGRect? = nil, undo: (() -> Void)? = nil) {
         current?.orderOut(nil)
         let label = NSTextField(labelWithString: message)
         label.font = .systemFont(ofSize: 13, weight: .semibold); label.lineBreakMode = .byTruncatingTail
@@ -886,7 +888,7 @@ final class DoneToast {
         let m = NSEvent.mouseLocation
         p.setFrameOrigin(underCursor
             ? CGPoint(x: min(max(m.x - size.width / 2, v.minX + 8), v.maxX - size.width - 8), y: max(m.y - size.height - 24, v.minY + 8))
-            : CGPoint(x: v.midX - size.width / 2, y: v.minY + 40))
+            : CGPoint(x: v.midX - size.width / 2, y: max(v.minY + 40, above.map { screen.frame.intersects($0) ? $0.maxY + 12 : 0 } ?? 0)))
         p.orderFrontRegardless()
         panel = p; current = p
         Ticker.once("완료 토스트 닫기", duration) { _ in if current === p { p.orderOut(nil); current = nil } }

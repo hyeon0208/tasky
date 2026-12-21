@@ -823,6 +823,23 @@ enum SelfTest {
             check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.4), inside: true, dwell: 0.8), "알약 머묾: 지연 0.8초면 0.4초에 안 펼침")
             check(InfoMode.always.shows(hovered: false) && InfoMode.hover.shows(hovered: true) && !InfoMode.hover.shows(hovered: false)
                   && !InfoMode.never.shows(hovered: true), "정보 보기: 항상·갖다대면·안 봄")
+            check(InfoMode.hover.shows(hovered: false, focus: true) && !InfoMode.never.shows(hovered: false, focus: true), "정보 보기: 집중 중이면 커서 없이도 알약, 안 봄은 그대로")
+            let fEnd = now.addingTimeInterval(24.5 * 60)
+            func focusPill(_ items: [TaskItem]) -> PillInfo { PillInfo.make(items: items, since: since, category: cat, done: nil, now: now, calendar: cal, focusEnd: fEnd) }
+            check(focusPill([]).title == "집중 25분" && focusPill([w("시안")]).subs.first == "집중 25분" && focusPill([ev("리뷰", 5)]).subs == ["집중 25분", "18:05"],
+                  "알약 집중: 할 일이 있어도 일정이 가까워도 남은 시간이 보임")
+            // 집중: 고른 시간마다 되풀이, 그만둘 때까지 켜져 있음
+            let s = FocusSession()
+            var events: [FocusSession.Event] = []
+            s.onEvent = { events.append($0) }
+            s.start(minutes: 10)
+            s.resync(now: Date().addingTimeInterval(60))
+            check(events == [.started] && s.isOn, "집중: 시간이 남았으면 안 울림")
+            s.resync(now: Date().addingTimeInterval(3 * 3600))   // 오래 자고 깨어남
+            check(events == [.started, .rang] && s.isOn && s.end! > Date().addingTimeInterval(9.9 * 60), "집중: 한 번 울리고 처음부터 다시 셈")
+            s.stop(); s.stop()
+            check(events == [.started, .rang, .stopped] && !s.isOn, "집중: 그만두면 꺼짐")
+            check([1, 7, 8, 25, 500].map(FocusSession.snap) == [5, 5, 10, 25, 120], "집중 시간: 5분 단위, 5~120분")
         }
         // F27 변환 칸
         do {

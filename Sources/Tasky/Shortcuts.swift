@@ -21,7 +21,7 @@ enum AppShortcut: String, CaseIterable {
         case .today: return "지금 할 일·일정을 한눈에, 바로 적기"
         case .board: return "카테고리별로 쌓아 두고 꺼내 쓰기"
         case .write: return "어느 앱에서든 바로"
-        case .focus: return "캐릭터가 조용해지고 타이머가 돕니다"
+        case .focus: return "고른 시간마다 알려 줘요"
         }
     }
     var symbol: String {

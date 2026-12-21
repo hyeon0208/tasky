@@ -242,7 +242,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func dockHover(_ inside: Bool) {
         dockHoverWork?.cancel()
-        guard inside, !dockPillWanted, InfoMode.current == .hover, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }   // 오늘 카드·메뉴가 열려 있으면 알약은 안 띄운다
+        guard inside, !dockPillWanted, InfoMode.current == .hover, !TodayCard.shared.isOpen, !MenuList.shared.isOpen, !FocusPicker.shared.isOpen else { return }   // 오늘 카드·메뉴가 열려 있으면 알약은 안 띄운다
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.spot == .dock, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }
             self.dockPillWanted = true
@@ -268,7 +268,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private func updateDockPill() {
         let first = neighbors().first { $0.spot == .dock && $0.isVisible }
         let mine = spot == .dock && pet.isVisible && (first.map { $0 === self } ?? true)
-        guard mine, InfoMode.current.shows(hovered: dockPillWanted), DockWatch.info.bottom, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else {
+        let focus = FocusSession.shared.isOn   // 집중하는 동안은 커서가 없어도 남은 시간을 띄워 둔다(사용자 결정 2026-12-22)
+        guard mine, InfoMode.current.shows(hovered: dockPillWanted, focus: focus), DockWatch.info.bottom,
+              !TodayCard.shared.isOpen, !MenuList.shared.isOpen, !FocusPicker.shared.isOpen else {
             if spot != .dock { dockPillWanted = false }
             if let d = dockPill, d.panel.isVisible { d.hide(); setRowKeys(0) }
             return
@@ -281,7 +283,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             return d
         }()
         d.info = pillInfo()
-        if d.panel.isVisible, InfoMode.current != .always { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
+        if d.panel.isVisible, InfoMode.current != .always, !focus { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
         let body = bodyFrame
         let floor = (DockWatch.absent(on: screen) ? screen.frame.minY : DockWatch.top(of: screen)) + 8
         d.show(at: CGPoint(x: body.midX, y: max(min(body.maxY, pet.frame.maxY) + 6, floor)), avoiding: .null, in: screen.frame)
@@ -594,7 +596,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         [[MenuList.Item(id: "today", title: "투데이뷰", symbol: "list.bullet") { [weak self] in self?.openToday() },
           MenuList.Item(id: "board", title: "작업 보드", symbol: "square.grid.3x2") { [weak self] in self?.openBoard() },
           MenuList.Item(id: "write", title: "할 일 적기", symbol: "plus") { [weak self] in self?.openToday(typing: true) },
-          MenuList.Item(id: "focus", title: FocusSession.shared.isOn ? "집중 그만" : "집중", symbol: "timer") { FocusSession.shared.toggle() }],
+          MenuList.Item(id: "focus", title: FocusSession.shared.isOn ? "집중 그만" : "집중", symbol: "timer") { [weak self] in self?.focusTapped() }],
          [MenuList.Item(id: "quickrun", title: "빠른 실행", symbol: "bolt") { [weak self] in self?.openQuickRun() },
           MenuList.Item(id: "drawer", title: "폴더 서랍", symbol: "folder") { [weak self] in self?.openDrawer(pinned: false) },
           MenuList.Item(id: "capture", title: "캡처", symbol: "camera.viewfinder") { [weak self] in self?.openCaptureStrip() },
@@ -623,13 +625,26 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     /// F34 11단계 전역 단축키 · 메뉴 막대 메뉴에서
-    func runShortcut(_ s: AppShortcut) {
+    func runShortcut(_ s: AppShortcut, fromMenu: Bool = false) {
         switch s {
         case .today: openToday()
         case .write: openToday(typing: true)
         case .board: TaskBoard.shared.isOpen ? TaskBoard.shared.close() : openBoard()
-        case .focus: FocusSession.shared.toggle()
+        case .focus:
+            // 단축키는 마지막에 고른 시간으로 바로 시작. 메뉴에서 열었거나 처음이면 시간부터 고른다
+            if !FocusSession.shared.isOn, !fromMenu, let m = FocusSession.chosen { FocusSession.shared.start(minutes: m) } else { focusTapped() }
         }
+    }
+
+    /// 집중 중이면 그만두고, 아니면 곰 위에 시간 고르기를 연다
+    private func focusTapped() {
+        FirstUse.mark(.focus)
+        if FocusSession.shared.isOn { FocusSession.shared.stop(); return }
+        MenuList.shared.close(); TodayCard.shared.close()
+        FocusPicker.shared.open(at: MenuPlace.frame(spot: spot, body: bodyFrame, size: FocusPicker.size, in: screen.visibleFrame)) { [weak self] in
+            self?.updateDockPill()
+        }
+        hideDockPill()
     }
     var headImage: NSImage? { petView.character?.head }
     /// 처음 실행: Dock 뒤에서 올라온다(design 처음 실행)
@@ -740,6 +755,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     /// 메뉴·오늘 카드가 열리면 Dock 알약은 숨긴다(열린 것이 더 많이 보여 줌)
+    var pillFrame: CGRect? { dockPill.flatMap { $0.panel.isVisible ? $0.panel.frame : nil } }
     private func hideDockPill() {
         guard spot == .dock else { return }
         dockHoverWork?.cancel(); dockPillWanted = false; updateDockPill()
@@ -1823,13 +1839,25 @@ final class App: NSObject {
         }
         QuickRun.register()
         for s in AppShortcut.allCases { AppShortcut.actions[s] = { [weak self] in self?.runShortcut(s) } }
-        // F34 12단계 집중: 켜는 동안 캐릭터 알림 동작은 미룬다(싱잉볼 쉼과 같은 방식), 끝나면 점프 + 알림
-        NotificationCenter.default.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
-            if FocusSession.shared.isOn { self?.awayStart("focus") } else { self?.awayEnd("focus"); TaskAlerts.shared.releaseHeld() }
-        }
-        FocusSession.shared.onFinish = { [weak self] in
-            self?.pets.filter(\.isVisible).forEach { $0.celebrateFocus() }
-            DoneToast.show(text: "집중 \(FocusSession.minutes)분 끝! 잠깐 쉬어요", symbol: "timer")
+        // F34 12단계 집중: 켜는 동안 캐릭터 알림 동작은 미룬다(싱잉볼 쉼과 같은 방식). 울릴 때마다 모아 둔 것을 보낸다
+        FocusSession.shared.onEvent = { [weak self] event in
+            let m = FocusSession.shared.minutes
+            func toast(_ text: String) { DoneToast.show(text: text, symbol: "timer", above: self?.pets.compactMap(\.pillFrame).first) }
+            switch event {
+            case .started:
+                self?.awayStart("focus")
+                toast("집중 시작 · \(m)분마다 알려 줘요")
+            case .rang:
+                self?.awayEnd("focus"); self?.awayStart("focus")
+                TaskAlerts.shared.releaseHeld()
+                self?.pets.filter(\.isVisible).forEach { $0.celebrateFocus() }
+                NSSound(named: "Glass")?.play()
+                toast("\(m)분 지났어요. 잠깐 쉬어요")
+            case .stopped:
+                self?.awayEnd("focus")
+                TaskAlerts.shared.releaseHeld()
+                toast("집중을 그만뒀어요")
+            }
         }
         AppShortcut.register()
         // F34 13단계 처음 실행(design 14): 곰이 Dock 뒤에서 올라오고, 기능 설명이 붙은 메뉴 막대 메뉴를 한 번 열어 보여 준다
@@ -1850,7 +1878,7 @@ final class App: NSObject {
         dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.awayEnd("lock") }
         let wnc = NSWorkspace.shared.notificationCenter
         wnc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.awayStart("sleep") }
-        wnc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.awayEnd("sleep") }
+        wnc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.awayEnd("sleep"); FocusSession.shared.resync() }
     }
 
     /// F26 보이는 방식(곰과 알약 / 메뉴 막대만)이 바뀜
@@ -1976,7 +2004,7 @@ final class App: NSObject {
         menu.addItem(header)
         menu.addItem(.separator())
         for s in AppShortcut.allCases {
-            let item = ClosureMenuItem(s.title) { [weak self] in DispatchQueue.main.async { self?.runShortcut(s) } }   // 메뉴가 닫힌 뒤 연다
+            let item = ClosureMenuItem(s.title) { [weak self] in DispatchQueue.main.async { self?.runShortcut(s, fromMenu: true) } }   // 메뉴가 닫힌 뒤 연다
             item.image = NSImage(systemSymbolName: s.symbol, accessibilityDescription: nil)
             item.keyEquivalent = s.menuKey
             item.keyEquivalentModifierMask = [.option, .command]
@@ -2085,8 +2113,9 @@ final class App: NSObject {
 
     /// F26 메뉴 막대만: 메뉴 맨 위 '오늘 보기'에서 연다(상태 칸 아래)
     /// 단축키·메뉴 막대 기능: 펫이 보이면 그 펫에서, 메뉴 막대만 쓰면 상태 칸 아래·화면 가운데에서
-    private func runShortcut(_ s: AppShortcut) {
-        if let pet = pets.first(where: { $0.isVisible }) { return pet.runShortcut(s) }
+    private func runShortcut(_ s: AppShortcut, fromMenu: Bool = false) {
+        FocusPicker.shared.close()   // 투데이뷰·보드는 키 창이 되지 않아 저절로 안 닫힌다
+        if let pet = pets.first(where: { $0.isVisible }) { return pet.runShortcut(s, fromMenu: fromMenu) }
         switch s {
         case .today, .write:
             FirstUse.mark(s)
@@ -2097,7 +2126,11 @@ final class App: NSObject {
             FirstUse.mark(s)
             TaskBoard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.pets.first?.openSettingsFromMenu() }
             TaskBoard.shared.isOpen ? TaskBoard.shared.close() : TaskBoard.shared.open(on: NSScreen.main ?? NSScreen.screens[0])
-        case .focus: FirstUse.mark(s); FocusSession.shared.toggle()
+        case .focus:
+            FirstUse.mark(s)
+            if FocusSession.shared.isOn { FocusSession.shared.stop() }
+            else if !fromMenu, let m = FocusSession.chosen { FocusSession.shared.start(minutes: m) }
+            else if let bar = App.menuBarAnchor() { TodayCard.shared.close(); FocusPicker.shared.open(at: MenuPlace.frame(spot: .menuBar, body: bar.frame, size: FocusPicker.size, in: bar.visible)) }
         }
     }
 
