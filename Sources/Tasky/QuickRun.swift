@@ -19,7 +19,8 @@ struct QuickCandidate: Equatable {
 enum QuickRun {
     /// 기능 이름(찾을 말 포함). id는 `QuickRunWindow.run`이 실행한다.
     static let commands: [(id: String, title: String, symbol: String, words: [String])] =
-        [("tasks", "할 일 창", "checklist.checked", ["할일", "일정", "todo"]),
+        [("today", "투데이뷰", "list.bullet", ["할일", "일정", "오늘", "todo"]),
+         ("board", "작업 보드", "square.grid.3x2", ["할일", "카테고리", "큐", "board"]),
          ("clip", "클립보드 기록", "doc.on.clipboard", ["복사", "붙여넣기", "clipboard"]),
          ("settings", "설정", "gearshape", ["환경", "settings"]),
          ("awake", "잠 안 자기", "cup.and.saucer", ["커피", "카페인", "잠"])]
@@ -38,7 +39,7 @@ enum QuickRun {
         let parsed = QuickParse.parse(text, now: now, calendar: calendar)
         let addDetail: String
         if let d = parsed.date {
-            addDetail = TaskWindow.timeText(d, hasTime: parsed.hasTime) + (parsed.hasTime ? " · 일정에 추가" : " · 할 일에 추가")
+            addDetail = TaskEditor.timeText(d, hasTime: parsed.hasTime) + (parsed.hasTime ? " · 일정에 추가" : " · 할 일에 추가")
             out.append(QuickCandidate(kind: .add(title: parsed.title, date: d, hasTime: parsed.hasTime), title: parsed.title, detail: addDetail, symbol: "calendar.badge.plus"))
         }
         // 이름이 맞으면 앞에, 찾을 말만 맞으면 뒤에
@@ -323,7 +324,7 @@ final class QuickRunWindow: NSObject, NSTextFieldDelegate {
             if all.indices.contains(i) { ClipWatcher.shared.put(all[i]) }
             close(restore: true)
         case let .command(id):
-            close(restore: !id.hasPrefix("tasks") && !id.hasPrefix("clip") && id != "settings")
+            close(restore: !id.hasPrefix("clip") && id != "settings")
             // 앞 앱으로 돌아간 뒤 창 정리·캡처가 그 창을 대상으로 하도록 조금 뒤에
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.perform(id) }
         }
@@ -333,7 +334,8 @@ final class QuickRunWindow: NSObject, NSTextFieldDelegate {
         if id.hasPrefix("capture."), let m = CaptureMode(rawValue: String(id.dropFirst(8))) { Capture.shared.take(m); return }
         if id.hasPrefix("snap."), let a = SnapAction(rawValue: String(id.dropFirst(5))) { SnapController.shared.perform(a); return }
         switch id {
-        case "tasks": TaskWindow.shared.open()
+        case "today": AppShortcut.actions[.today]?()
+        case "board": AppShortcut.actions[.board]?()
         case "clip": ClipWindow.shared.open()
         default: runCommand(id)
         }

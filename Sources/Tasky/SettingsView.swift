@@ -131,7 +131,7 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     static let blurb: [String: String] = [
-        "general": "보이는 방식·곰 누르기", "pet": "고르기·크기·정보 보기·테마", "board": "카테고리별로 쌓아 두고 꺼내 쓰기",
+        "general": "보이는 방식·곰 누르기", "pet": "크기·정보 보기·테마", "board": "카테고리별로 쌓아 두고 꺼내 쓰기",
         "keyboard": "한영 전환 키", "clipboard": "복사한 것 다시 쓰기", "snap": "창을 반·4분의 1로",
         "capture": "영역·창 찍기, 글자 인식", "tasks": "미리 알림·캘린더, 빠른 실행", "awake": "정한 시간 동안 깨어 있기",
     ]

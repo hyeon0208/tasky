@@ -38,6 +38,7 @@ final class TaskBoard: NSObject {
     private var board: BoardView?
     private var glass: LiquidGlassView?
     private var monitors: [Any] = []
+    private var openedAt = CGPoint.zero
     var isOpen: Bool { panel != nil }
     var onOpenSettings: () -> Void = {}
 
@@ -61,7 +62,12 @@ final class TaskBoard: NSObject {
         root.addSubview(g)
         root.addSubview(b)
         p.contentView = root
-        p.setFrame(CGRect(x: (v.midX - size.width / 2).rounded(), y: (v.midY - size.height / 2).rounded(), width: size.width, height: size.height), display: false)
+        p.isMovable = true   // 빈 곳을 끌면 창이 움직인다(BoardView.mouseDown)
+        // 옮긴 자리를 기억한다(어느 화면이든 안에 다 들어올 때만). 없으면 가운데
+        let saved = UserDefaults.standard.string(forKey: "boardOrigin").map { CGRect(origin: NSPointFromString($0), size: size) }
+        let mid = CGRect(x: (v.midX - size.width / 2).rounded(), y: (v.midY - size.height / 2).rounded(), width: size.width, height: size.height)
+        p.setFrame(saved.flatMap { f in NSScreen.screens.contains { $0.visibleFrame.contains(f) } ? f : nil } ?? mid, display: false)
+        openedAt = p.frame.origin
         panel = p; board = b; glass = g
         if BoardSample.shared == nil { TaskStore.shared.reload() }
         b.reload()
@@ -83,6 +89,7 @@ final class TaskBoard: NSObject {
         monitors.forEach(NSEvent.removeMonitor); monitors = []
         NotificationCenter.default.removeObserver(self, name: TaskStore.changedNote, object: nil)
         NotificationCenter.default.removeObserver(self, name: Theme.changedNote, object: nil)
+        if let o = panel?.frame.origin, o != openedAt { UserDefaults.standard.set(NSStringFromPoint(o), forKey: "boardOrigin") }
         panel?.orderOut(nil); panel = nil; board = nil; glass = nil
     }
 
@@ -545,6 +552,8 @@ private final class BoardView: NSView, NSTextFieldDelegate {
         switch hit(p) {
         case .card(let i): if let r = hits.first(where: { if case .card(let c) = $0.1 { return c.id == i.id }; return false })?.0, i.working {
             press = (i, p, CGPoint(x: min(p.x - r.minX, 120), y: 19), CGSize(width: min(r.width, 240), height: rowH)) }
+        case nil:   // 빈 곳: 창 옮기기
+            window?.performDrag(with: event)
         case .row(let i, _): if let r = rowRects.joined().first(where: { $0.1.id == i.id })?.0 {
             press = (i, p, CGPoint(x: p.x - r.minX, y: p.y - r.minY), r.size) }
         default: break

@@ -58,6 +58,22 @@ enum Sprite {
         }
     }
 
+    /// 빼꼼 자리의 움직임: 앞발이 독에 걸쳐 있어 위로 뜨면 잘린 밑동이 보인다. 위로 가는 것은 독 뒤로 쏙 들어갔다 나오는 것으로
+    static func peekAnims(_ m: Motion, p: CGFloat) -> [Anim] {
+        anims(m, p: p).map { a in
+            var a = a
+            if a.path.hasSuffix(".y") { a.values = a.values.map { -abs($0) } }
+            return a
+        }
+    }
+
+    /// 빼꼼 시선: 눈을 옮길 그림 픽셀(좌우 -2…2, 위 0…2). `dx`·`dy`는 얼굴에서 커서까지, `size`는 창 크기
+    static func gaze(dx: CGFloat, dy: CGFloat, size: CGFloat) -> (x: Int, up: Int) {
+        let ax = abs(dx) / size, x = ax < 0.35 ? 0 : ax < 2 ? 1 : 2
+        let ay = dy / size
+        return (dx < 0 ? -x : x, ay < 0.6 ? 0 : ay < 3 ? 1 : 2)
+    }
+
     /// 머리 자르기: 몸 위쪽 정사각형(비트맵 좌표, 위가 0). 한 변은 몸 너비, 짝수 픽셀, 그림 안.
     static func headCrop(body: CGRect, size: Int) -> CGRect {
         let n = CGFloat(size)

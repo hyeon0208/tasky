@@ -97,6 +97,28 @@ final class Character {
             if let u = byName[pose.rawValue] ?? byName[pose.korean.precomposedStringWithCanonicalMapping] { files[pose] = u }
         }
         self.files = files
+        peekFiles = byName.filter { $0.key.contains("peek") }
+    }
+    private let peekFiles: [String: URL]
+    private var peekCache: [String: NSImage] = [:]
+
+    /// Dock 빼꼼 얼굴: 시선(좌우 -2…2, 위 0…2)·눈 감음. 그림(Assets/make-peek-gaze.py)이 없는 캐릭터는 nil
+    func peekFace(awake: Bool, closed: Bool, gaze: (x: Int, up: Int)) -> NSImage? {
+        if closed, !awake { return sheet("peek-blink") }
+        let name = awake ? "awake-peek-gaze" : "peek-gaze", key = "\(name) \(gaze.x) \(gaze.up)"
+        if let i = peekCache[key] { return i }
+        guard let cg = sheet(name)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let n = cg.width / 5
+        guard let c = cg.cropping(to: CGRect(x: (gaze.x + 2) * n, y: gaze.up * n, width: n, height: n)) else { return nil }
+        let i = NSImage(cgImage: c, size: NSSize(width: n, height: n))
+        peekCache[key] = i
+        return i
+    }
+    private func sheet(_ name: String) -> NSImage? {
+        if let i = peekCache[name] { return i }
+        guard let u = peekFiles[name], let i = NSImage(contentsOf: u) else { return nil }
+        peekCache[name] = i
+        return i
     }
 
     convenience init?(name: String, base: URL = Paths.support) {

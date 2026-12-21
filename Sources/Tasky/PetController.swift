@@ -30,7 +30,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// F34: 번들 픽셀 캐릭터(1차: 곰·구름). 펫마다 따로 고른다
     static let characters = [("bear", "곰"), ("cloud", "구름")]
     private var characterName: String {
-        get { UserDefaults.standard.string(forKey: key("pixelCharacter")).flatMap { n in Self.characters.first { $0.0 == n }?.0 } ?? "bear" }
+        get { DockOnly.on ? "bear" : UserDefaults.standard.string(forKey: key("pixelCharacter")).flatMap { n in Self.characters.first { $0.0 == n }?.0 } ?? "bear" }
         set { UserDefaults.standard.set(newValue, forKey: key("pixelCharacter")); applyCharacter(); place(animated: false) }
     }
     private func applyCharacter() {
@@ -155,7 +155,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if !visible { briefingWindow?.close() }
         closeDrawer()
         if !visible { closeSettings() }
-        if visible { pet.orderFrontRegardless() } else { pet.orderOut(nil) }
+        if visible { place(animated: false); pet.orderFrontRegardless() } else { pet.orderOut(nil); if DockOnly.on { DockWatch.setNeeded(false) } }
         updateDockPill()
     }
 
@@ -186,7 +186,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             petView.island = nil
             petView.peeking = petView.character?.files[.peek] != nil
             f = Geometry.dockFrame(size: petSize, x: origin.x, full: screen.frame, dockTop: DockWatch.top(of: screen),
-                                   hidden: noDock, out: out, peek: petView.peeking, body: petView.bodyUnit)
+                                   hidden: noDock, out: out, peek: petView.peeking,
+                                   bar: DockOnly.on ? DockWatch.bar(on: screen) : nil, body: petView.bodyUnit)
         } else {
             petView.island = nil
             f = Geometry.frame(size: petSize, origin: origin, spot: spot, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
@@ -292,7 +293,22 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
     }
 
+    /// Dock 전용 끌기: 빼꼼한 채 독 막대 위에서 좌우로만. 다른 모니터로 끌면 그 모니터로 간다
+    private func dockDragged(by delta: CGVector) {
+        if dragOrigin == nil {
+            touched()
+            stopMoving()
+            TodayCard.shared.close(); MenuList.shared.close(); hideDockPill()
+            dragOrigin = pet.frame.origin
+        }
+        let m = NSEvent.mouseLocation
+        if let s = NSScreen.screens.first(where: { $0.frame.contains(m) }) { screenID = s.number }
+        origin.x = dragOrigin!.x + delta.dx
+        place(animated: false)
+    }
+
     func petDragged(by delta: CGVector) {
+        if DockOnly.on { dockDragged(by: delta); return }
         if petView.base != .drag {
             touched()
             stopMoving()   // 던지기·걷기 중에 잡으면 그 자리에서 멈춘다
@@ -330,6 +346,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     func petDragEnded() {
         dragOrigin = nil
+        if DockOnly.on { origin.x = pet.frame.minX; save(); return }
         petView.react(calm)
         let recent = lastDragTime.map { Date().timeIntervalSince($0) < 0.1 } ?? false
         let v = dragVelocity
@@ -473,7 +490,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     /// 클립보드에 새로 복사됨: 잠깐 받아 드는 반응 + 앞부분 쪽지
     func copied(_ item: ClipItem) {
-        guard UserDefaults.standard.object(forKey: "clipReact") as? Bool ?? true else { return }
+        guard UserDefaults.standard.bool(forKey: "clipReact") else { return }   // 기본 꺼짐(사용자 결정 2026-12-21)
         petView.react(.fileNear)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             if let self, self.petView.base == .fileNear { self.petView.react(self.calm) }
@@ -522,7 +539,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// F27 10번: 원형 메뉴 '캡처' — 오늘 찍은 캡처 띠
     func openCaptureStrip() { CaptureStrip.shared.toggle(near: bodyFrame, in: screen.visibleFrame) }
 
-    /// 빠른 실행(4단계에서 명령 바). 그 전까지는 한 줄 입력이 있는 할 일 창을 연다.
+    /// 빠른 실행 명령 바
     func openQuickRun() { QuickRunWindow.shared.open() }
 
     /// F34: 왼쪽 한 번 누르기 = 설정에서 고른 동작(기본 오늘 카드, 사용자 결정 2026-12-05). 만세·삐침 동작 없음
@@ -572,8 +589,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
           MenuList.Item(id: "awake", title: Awake.shared.isOn ? "잠 안 자기 끄기" : "잠 안 자기", symbol: "cup.and.saucer") {
               Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
           },
-          MenuList.Item(id: "pet", title: canRetire ? "들여보내기" : "펫 꺼내기", symbol: "pawprint") { [weak self] in
+          MenuList.Item(id: "pet", title: canRetire || DockOnly.on ? "들여보내기" : "펫 꺼내기", symbol: "pawprint") { [weak self] in
               guard let self else { return }
+              if DockOnly.on {
+                  App.petsHidden = true
+                  DoneToast.show(text: "곰을 들여보냈어요. 메뉴 막대 아이콘에서 다시 꺼내요", symbol: "pawprint")
+                  return
+              }
               self.canRetire ? self.onRetire(self) : self.onTakeOut()
           },
           MenuList.Item(id: "settings", title: "설정…", symbol: "gearshape") { [weak self] in self?.openSettings() }]]
@@ -1014,18 +1036,19 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                      UserDefaults.standard.set(Self.drawerKeys[$0].id, forKey: "drawerKey") }],
                 [NSView(), hint("이 키를 누른 채 곰에 커서를 올리면 자주 가는 폴더 서랍이 열려요. 파일을 끌고 올 때 이 키를 누르고 있으면 서랍에 바로 넣을 수 있어요.")],
                 // F26: 싱잉볼은 꺼 둠(원형 메뉴에서도 뺐다) — 소리 크기 설정도 숨긴다
-                [label("보이는 방식"), popup(["곰과 알약", "메뉴 막대만"], selected: App.petsHidden ? 1 : 0) { App.petsHidden = $0 == 1 },
+                [label("보이는 방식"), popup(["Dock의 곰", "메뉴 막대만(곰 들여보내기)"], selected: App.petsHidden ? 1 : 0) { App.petsHidden = $0 == 1 },
                  hint("메뉴 막대만: 곰을 숨기고 화면 맨 위 메뉴 막대에 할 일 수·다음 일정을 보여 줘요. 기능은 메뉴 막대 아이콘에서 써요.")],
                 [label("곰 누르기"), popup(ClickAction.choices.map(\.title), selected: ClickAction.choices.firstIndex { $0.id == ClickAction.current } ?? 0) {
                     ClickAction.current = ClickAction.choices[$0].id },
                  hint("왼쪽 한 번 누르면 할 일. 오른쪽 클릭은 늘 메뉴, 두 번 누르기는 투데이뷰예요.")],
             ])])),
-            SettingsTab(id: "pet", title: "캐릭터", symbol: "pawprint", content: SettingsTabs.grid([("이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", [
+            SettingsTab(id: "pet", title: "캐릭터", symbol: "pawprint", content: SettingsTabs.grid([(DockOnly.on ? nil : "이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", (DockOnly.on ? [] : [
                 [NSView(), CharacterPicker(Self.characters.map { ($0.0, $0.0 == "bear" ? "곰 (기본)" : $0.1) }, selected: characterName) { [weak self] in self?.characterName = $0 }],
+            ]) + [
                 [label("크기"), sizeRow],
-            ]), ("모든 펫에 적용", [
+            ]), (DockOnly.on ? nil : "모든 펫에 적용", [
                 [label("정보 보기"), popup(InfoMode.allCases.map(\.title), selected: InfoMode.allCases.firstIndex(of: InfoMode.current) ?? 0) { InfoMode.current = InfoMode.allCases[$0] },
-                 hint("Dock에 있을 때 머리 위 알약을 언제 띄울지. 화면 가장자리에서는 늘 보여요")],
+                 hint("곰 머리 위 알약(지금 할 일·다음 일정)을 언제 띄울지")],
                 [label("펼침 지연"), popup(PillHover.choices.map { "\($0)초" }, selected: PillHover.choices.firstIndex(of: PillHover.dwell) ?? 1) { PillHover.dwell = PillHover.choices[$0] },
                  hint("알약에 커서를 이만큼 올려 두면 펼쳐져요")],
                 [label("테마"), popup(Theme.allCases.map(\.title), selected: Theme.allCases.firstIndex(of: Theme.current) ?? 0) { Theme.current = Theme.allCases[$0] },
@@ -1529,7 +1552,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             [label("기록 열기 단축키"), record],
             [NSView(), status],
             [label("최대 기록 수"), limit, note("고정한 것은 세지 않아요")],
-            [label("복사하면 펫이 받아 들기"), check(UserDefaults.standard.object(forKey: "clipReact") as? Bool ?? true) {
+            [label("복사하면 펫이 받아 들기"), check(UserDefaults.standard.bool(forKey: "clipReact")) {
                 UserDefaults.standard.set($0, forKey: "clipReact") }],
             [label("기록 지우기"), clearRow],
             [NSView(), note("비밀번호 관리자가 숨김 표시한 복사는 기록하지 않아요. 기록은 이 Mac에만 저장돼요.")],
@@ -1718,9 +1741,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             spot = saved
             origin = CGPoint(x: d.double(forKey: key("originX")), y: d.double(forKey: key("originY")))
             screenID = d.object(forKey: key("screen")) as? Int
+            if DockOnly.on { spot = .dock }
         } else {
             // F34 처음 자리 = Dock(사용자 결정 Q4), 가운데에서 여러 마리면 조금씩 비켜 선다.
-            spot = index == 0 ? .dock : .free
+            spot = index == 0 || DockOnly.on ? .dock : .free
             let v = screen.visibleFrame
             let shift = CGFloat(index % 6) * 40
             origin = CGPoint(x: v.midX - petSize.width / 2 + shift, y: v.midY - petSize.height / 2 - shift)
@@ -1739,6 +1763,7 @@ final class App: NSObject {
     private var featureItems: [AppShortcut: NSMenuItem] = [:]
     private var briefingItem: NSMenuItem?
     private var peekItem: NSMenuItem?
+    private var petOutItem: NSMenuItem?
     private var quickRunItem: NSMenuItem?
     private var captureItem: NSMenuItem?
     private var steamTimer: Timer?
@@ -1749,11 +1774,11 @@ final class App: NSObject {
         super.init()
         let ids = UserDefaults.standard.stringArray(forKey: "pets") ?? []
         // F34: 여러 마리(사용자 결정 2026-12-03). F34 이전에 부른 펫(캐릭터를 고른 적 없음)은 첫 펫 말고는 띄우지 않는다
-        for (k, id) in ids.enumerated() where k == 0 || UserDefaults.standard.string(forKey: "pet.\(id).pixelCharacter") != nil { spawn(id: id) }
+        for (k, id) in ids.enumerated() where k == 0 || !DockOnly.on && UserDefaults.standard.string(forKey: "pet.\(id).pixelCharacter") != nil { spawn(id: id) }
         let firstRun = pets.isEmpty || FirstUse.sample
         if pets.isEmpty { addPet() }
         if let first = pets.first(where: \.hasSpot) { keepOneSpot(first) }
-        saveList()
+        if !DockOnly.on { saveList() }   // Dock 전용이면 꺼내 두었던 다른 펫의 목록을 지우지 않는다
         if App.petsHidden { pets.forEach { $0.setVisible(false) } }
         setUpStatusItem()
 
@@ -1845,6 +1870,7 @@ final class App: NSObject {
 
     /// F34 12단계 펫 꺼내기: 바탕화면에 새 펫(아직 안 꺼낸 캐릭터부터)
     private func takeOutPet() {
+        if DockOnly.on { App.petsHidden.toggle(); return }
         if App.petsHidden { App.petsHidden = false; return }   // '메뉴 막대만'이면 숨긴 캐릭터부터 꺼낸다
         let used = Set(pets.map(\.character))
         let id = UUID().uuidString
@@ -1946,9 +1972,10 @@ final class App: NSObject {
         let petOut = ClosureMenuItem("캐릭터 꺼내기") { [weak self] in self?.takeOutPet() }
         petOut.image = NSImage(systemSymbolName: "pawprint", accessibilityDescription: nil)
         menu.addItem(petOut)
+        petOutItem = petOut
         let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in SettingsTabs.openNext("pet"); self?.pets.first?.openSettingsFromMenu() }
         change.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: nil)
-        menu.addItem(change)
+        if !DockOnly.on { menu.addItem(change) }
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("빠른 실행") { DispatchQueue.main.async { QuickRunWindow.shared.open() } })
         quickRunItem = menu.items.last
@@ -1996,8 +2023,7 @@ final class App: NSObject {
             self?.pets.forEach { $0.setVisible(!App.petsHidden) }
             self?.refreshStatusTitle()
         }
-        menu.addItem(shown)
-        menu.addItem(.separator())
+        if !DockOnly.on { menu.addItem(shown); menu.addItem(.separator()) }   // Dock 전용이면 '꺼내기·들여보내기'가 같은 일
         let settings = ClosureMenuItem("설정…") { [weak self] in self?.pets.first?.openSettingsFromMenu() }
         settings.keyEquivalent = ","
         menu.addItem(settings)
@@ -2103,7 +2129,8 @@ final class App: NSObject {
         briefingItem?.title = "그 사이 소식 \(away)건"
         briefingItem?.isHidden = away == 0
         peekItem?.title = pet?.isDocked == true ? "빼꼼 그만" : "빼꼼"
-        peekItem?.isHidden = pet == nil
+        peekItem?.isHidden = pet == nil || DockOnly.on
+        if DockOnly.on { petOutItem?.title = App.petsHidden ? "곰 꺼내기" : "곰 들여보내기" }
     }
 
     private func refreshAwakeMenu() {

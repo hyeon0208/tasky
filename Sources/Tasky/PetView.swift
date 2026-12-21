@@ -263,6 +263,9 @@ final class PetView: NSView {
     /// F34 시선 타이머와 지금 보는 쪽(-1 왼쪽 · 0 가운데 · 1 오른쪽)
     private var lookTimer: Timer?
     private var looking = 0
+    /// Dock 빼꼼 시선(좌우 -2…2, 위 0…2)과 눈을 감은 순간
+    private var gaze: (x: Int, up: Int) = (0, 0)
+    private var blinking = false
     private var walkTimer: Timer?
 
     // MARK: 클릭과 끌기
@@ -422,6 +425,7 @@ extension PetView {
     private func setFace(_ pose: Pose) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let asked = pose
         var pose = pose
         if awake, island == nil, let c = character {
             let a: Pose? = switch pose {
@@ -431,7 +435,13 @@ extension PetView {
             }
             if let a, c.files[a] != nil { pose = a }
         }
-        faceLayer.contents = island != nil ? character?.head : character?.image(pose)   // F34: 알약에서는 머리 그림
+        // Dock에서는 무슨 일이 있어도 빼꼼 얼굴(일어선 그림으로 바꾸지 않는다). 웃음·졸음은 감은 눈
+        let peek = peeking && island == nil
+        if peek, let f = character?.peekFace(awake: awake, closed: [.blink, .sleep, .happy].contains(asked), gaze: gaze) {
+            faceLayer.contents = f
+        } else {
+            faceLayer.contents = island != nil ? character?.head : character?.image(peek ? (awake ? .awakePeek : .peek) : pose)   // F34: 알약에서는 머리 그림
+        }
         CATransaction.commit()
     }
 
@@ -472,8 +482,19 @@ extension PetView {
         lookTimer?.invalidate()
         lookTimer = nil
         looking = 0
-        guard transient == nil, base == .idle, island == nil, !peeking,
-              character?.files[.lookleft] != nil || character?.files[.lookright] != nil else { return }
+        guard transient == nil, base == .idle, island == nil else { return }
+        if peeking {   // Dock: 눈이 커서를 따라간다
+            lookTimer = Ticker.every("Dock 시선", 0.1) { [weak self] _ in
+                guard let self, let w = self.window, w.isVisible, self.transient == nil, self.base == .idle, !self.blinking else { return }
+                let m = NSEvent.mouseLocation, f = w.frame, b = self.bodyUnit
+                let g = Sprite.gaze(dx: m.x - (f.minX + b.midX * f.width), dy: m.y - (f.minY + b.midY * f.height), size: f.width)
+                guard g != self.gaze else { return }
+                self.gaze = g
+                self.setFace(.idle)
+            }
+            return
+        }
+        guard              character?.files[.lookleft] != nil || character?.files[.lookright] != nil else { return }
         lookTimer = Ticker.every("커서 쪽 보기", 0.25) { [weak self] _ in
             guard let self, let w = self.window, self.transient == nil, self.base == .idle else { return }
             let l = Sprite.look(cursorX: NSEvent.mouseLocation.x, body: w.frame)
@@ -486,11 +507,14 @@ extension PetView {
     /// 대기 중 3~8초마다 0.15초 눈 감기
     private func scheduleBlink() {
         blinkTimer?.invalidate()
-        guard transient == nil, base == .idle, !peeking, character?.files[.blink] != nil else { return }
+        blinking = false
+        guard transient == nil, base == .idle, character?.files[.blink] != nil else { return }
         blinkTimer = Ticker.once("눈 깜빡이기", .random(in: 3...8)) { [weak self] _ in
             guard let self, self.transient == nil, self.base == .idle else { return }
+            self.blinking = true
             self.setFace(.blink)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.blinking = false
                 guard let self, self.transient == nil, self.base == .idle else { return }
                 self.setFace(self.looking < 0 ? .lookleft : self.looking > 0 ? .lookright : .idle)
                 self.scheduleBlink()
@@ -504,7 +528,8 @@ extension PetView {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         // F34: 픽셀 그림은 그림 픽셀 단위로 옮기기만 한다(늘이기·회전은 픽셀이 뭉개짐)
         if island == nil, character != nil {
-            for a in Sprite.anims(m, p: faceLayer.bounds.height / Sprite.art) {
+            let p = faceLayer.bounds.height / Sprite.art
+            for a in peeking ? Sprite.peekAnims(m, p: p) : Sprite.anims(m, p: p) {
                 let k = CAKeyframeAnimation(keyPath: a.path)
                 k.values = a.values
                 k.duration = a.duration

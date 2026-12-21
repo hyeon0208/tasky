@@ -583,7 +583,7 @@ private final class TaskRowView: Piece {
         }
         if row.kind == .event {
             guard canEdit else { NSSound.beep(); return }
-            TaskWindow.shared.edit(item, from: self)
+            TaskEditor.shared.edit(item, from: self)
         }
     }
     override func menu(for event: NSEvent) -> NSMenu? {

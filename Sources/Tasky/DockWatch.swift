@@ -39,6 +39,23 @@ enum DockWatch {
 
     static func absent(on screen: NSScreen) -> Bool { info.absent(full: screen.frame, visible: screen.visibleFrame) }
 
+    /// 독 막대의 좌우 끝(가운데 정렬, 폭은 어림). 옆 독이거나 이 모니터에 독이 없으면 nil
+    static func bar(on screen: NSScreen) -> ClosedRange<CGFloat>? {
+        guard info.bottom, info.autohide || !absent(on: screen) else { return nil }
+        let d = UserDefaults(suiteName: "com.apple.dock")
+        func ids(_ key: String) -> [String] {
+            (d?.array(forKey: key) as? [[String: Any]] ?? []).compactMap { ($0["tile-data"] as? [String: Any])?["bundle-identifier"] as? String }
+        }
+        let pinned = Set(ids("persistent-apps") + ["com.apple.finder"])
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleIdentifier)
+        let recents = d?.object(forKey: "show-recents") as? Bool ?? true ? ids("recent-apps") : []
+        // 파인더 + 고정 앱 + (실행 중·최근) + 고정 폴더 + 휴지통
+        let icons = 1 + (d?.array(forKey: "persistent-apps")?.count ?? 0) + Set(running + recents).subtracting(pinned).count
+            + (d?.array(forKey: "persistent-others")?.count ?? 0) + 1
+        let w = min(DockInfo.barWidth(icons: icons, tile: info.tile), screen.frame.width)
+        return (screen.frame.midX - w / 2)...(screen.frame.midX + w / 2)
+    }
+
     /// 독 윗선 y. 자동 가리기가 아니면 쓸 수 있는 영역 아래 끝(정확), 자동 가리기면 아이콘 크기로 어림.
     static func top(of screen: NSScreen) -> CGFloat {
         let full = screen.frame, v = screen.visibleFrame

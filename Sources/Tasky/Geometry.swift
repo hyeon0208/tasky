@@ -20,6 +20,10 @@ enum Spot: String {
     }
 }
 
+/// Dock 전용(사용자 결정 2026-12-21): 곰 하나가 Dock에서만 산다. 알약 자리(위·좌·우), 메뉴 막대 자리, 바탕화면 펫·여러 마리·걷기,
+/// 구름은 코드를 남긴 채 꺼 둔다. 다시 켜려면 false
+enum DockOnly { static let on = true }
+
 /// macOS 독 정보(권한 없이 읽는 값만). 독 높이는 설정 아이콘 크기로 어림한다.
 struct DockInfo: Equatable {
     var autohide = false
@@ -29,6 +33,9 @@ struct DockInfo: Equatable {
     var shownOn: CGRect?
     /// shortcut: 독 막대 높이 = 아이콘 + 위아래 여백 16pt로 어림, 실제와 몇 pt 다를 수 있다. 자동 가리기가 아니면 visibleFrame으로 정확히 잰다
     var height: CGFloat { tile + 16 }
+    /// 독 막대 폭(어림): 아이콘마다 +3pt, 양 끝·구분선 20pt. 2026-12-21 실제 860pt와 같았다(아이콘 21개, 37pt)
+    static func barWidth(icons: Int, tile: CGFloat) -> CGFloat { CGFloat(icons) * (tile + 3) + 20 }
+
     /// 이 화면 아래 끝에 지금 독이 없는지: 자동 가리기로 숨었거나, 독이 옆이나 다른 모니터에 있음. 그러면 곰은 화면 아래 끝에서 빼꼼한다
     func absent(full: CGRect, visible v: CGRect) -> Bool {
         guard bottom else { return true }
@@ -87,12 +94,14 @@ enum Geometry {
     /// `full`은 화면 전체, `dockTop`은 독 윗선 y.
     /// `peek`면 빼꼼 그림(머리·앞발만): 앞발이 독 윗선(숨으면 화면 아래 끝)에 걸치고 머리 전체가 보인다.
     static func dockFrame(size: CGSize, x: CGFloat, full: CGRect, dockTop: CGFloat, hidden: Bool, out: CGFloat = 0, peek: Bool = false,
-                          body b: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> CGRect {
+                          bar: ClosedRange<CGFloat>? = nil, body b: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> CGRect {
         let bx = b.minX * size.width, bw = b.width * size.width
         let by = b.minY * size.height, bh = b.height * size.height
         let show = peek ? bh * (1 + 0.15 * out) : bh * (hidden ? 0.3 : 0.45 + 0.3 * out)
         let base = hidden ? full.minY : dockTop
-        let cx = min(max(x, full.minX - bx), full.maxX - bx - bw)
+        // `bar`(독 막대의 좌우 끝)가 있으면 몸이 그 위에만 있게, 막대가 몸보다 좁으면 가운데
+        let lo = max(full.minX, bar?.lowerBound ?? full.minX), hi = min(full.maxX, bar?.upperBound ?? full.maxX)
+        let cx = hi - lo < bw ? (lo + hi - bw) / 2 - bx : min(max(x, lo - bx), hi - bx - bw)
         return CGRect(x: cx, y: base + show - by - bh, width: size.width, height: size.height)
     }
 
@@ -168,6 +177,15 @@ enum SelfTest {
             let out = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: false, out: 1, body: body)
             check(out.minY > up.minY, "Dock 호버: 더 올라옴")
             check(DockInfo(tile: 41).height == 57, "독 높이 어림")
+            check(DockInfo.barWidth(icons: 21, tile: 37) == 860, "독 폭 어림")
+            func inBar(_ x: CGFloat) -> CGRect { Geometry.dockFrame(size: sq, x: x, full: full, dockTop: 60, hidden: false, bar: 400...1000) }
+            check(inBar(0).minX == 400 && inBar(5000).maxX == 1000 && inBar(600).minX == 600, "Dock 전용: 독 막대 위에서만 좌우로")
+            check(Sprite.gaze(dx: 0, dy: 10, size: 100) == (0, 0) && Sprite.gaze(dx: -900, dy: 0, size: 100) == (-2, 0)
+                  && Sprite.gaze(dx: 90, dy: 200, size: 100) == (1, 1) && Sprite.gaze(dx: 0, dy: 900, size: 100) == (0, 2), "빼꼼 시선: 가까우면 가운데, 멀수록 크게, 위로")
+            let bear = Character(bundled: "bear")
+            check(bear.peekFace(awake: false, closed: false, gaze: (-2, 2))?.size == NSSize(width: 96, height: 96)
+                  && bear.peekFace(awake: true, closed: false, gaze: (2, 0)) != nil && bear.peekFace(awake: false, closed: true, gaze: (0, 0)) != nil, "빼꼼 시선 그림")
+            check(Sprite.peekAnims(.hop, p: 1).allSatisfy { $0.values.allSatisfy { $0 <= 0 } } && !Sprite.peekAnims(.jumpTwice, p: 1).isEmpty, "빼꼼 움직임: 독 뒤로만 들어갔다 나온다")
             // 이 화면에 독이 있는지: 고정·자동 가리기·옆 독·다른 모니터
             let two = CGRect(x: 1440, y: 200, width: 1920, height: 1080), fixedV = CGRect(x: 0, y: 60, width: 1440, height: 815)
             check(!DockInfo().absent(full: full, visible: fixedV) && DockInfo().absent(full: two, visible: two), "독: 고정이면 독이 있는 모니터에서만")
@@ -593,11 +611,6 @@ enum SelfTest {
             var ev = it("일정", d(11, 3, 11)); ev.isEvent = true
             check(TaskLogic.pending(items + [ev], now: now, calendar: cal).map(\.id) == ["어제", "날만", "지남", "곧", "오늘", "없음"],
                   "남은 할 일: 오늘·날짜 없음, 일정·내일 제외")
-            // 할 일 창 일정: 오늘 + 다음 일정 있는 날만
-            func evIt(_ id: String, _ date: Date) -> TaskItem { var t = it(id, date); t.isEvent = true; return t }
-            let evs = [evIt("어제e", d(11, 2, 9)), evIt("오늘e", d(11, 3, 8)), evIt("모레e1", d(11, 5, 9)), evIt("모레e2", d(11, 5, 18)), evIt("글피e", d(11, 6, 9))]
-            check(TaskLogic.windowEvents(evs + items, now: now, calendar: cal).map(\.id) == ["오늘e", "모레e1", "모레e2"], "할 일 창 일정: 오늘 + 다음 일정 날")
-            check(TaskLogic.windowEvents([evs[2], evs[4]], now: now, calendar: cal).map(\.id) == ["모레e1"], "할 일 창 일정: 오늘 없으면 다음 날만")
             // F32 오늘 끝낸 할 일
             func doneIt(_ id: String, _ at: Date) -> TaskItem { var t = it(id, nil, time: false); t.done = true; t.doneAt = at; return t }
             let startToday = cal.startOfDay(for: now)
@@ -620,8 +633,7 @@ enum SelfTest {
             check(dateOnly.date != nil && !dateOnly.hasTime, "QuickParse 날짜만 있으면 시간 없음: \(dateOnly)")
         }
 
-        // F26 할 일 창 진행·완료 문구
-        check(TaskLogic.progress(done: 2, left: 2) == (0.5, "오늘 2/4") && TaskLogic.progress(done: 0, left: 0).fraction == 0, "할 일 진행 막대")
+        // F26 완료 문구
         check(DoneToast.text("치과") == "‘치과’ 끝냈어요", "완료 토스트 문구")
         // F27 일정·할 일 알림 시각
         do {
@@ -653,12 +665,12 @@ enum SelfTest {
             d.set(saved, forKey: "nudgeMinutes")
             check(TaskAlertPanel.texts(.nudge([ev, ev]), now: at(-5)).lead == "남은 할 일 2개", "알림 패널: 남은 할 일 문구")
             // F34 집중 중 알림은 모았다 보낸다
-            check(TaskLogic.eventLead(start: start, now: at(12)) == "12분 전에 시작했어요", "일정 알림 윗줄: 늦게 보낼 때")
             func kinds(_ l: [TaskNotice]) -> [String] {
                 l.map { switch $0 { case .event(let i, let m): "일정\(i.id)\(m)"; case .todo(let i): "할일\(i.id)"; case .nudge(let l): "남은\(l.count)" } }
             }
             let held = [TaskNotice.event(ev, minutes: 60), .nudge([todo]), .todo(todo), .event(ev, minutes: 0), .nudge([todo, todo])].reduce([]) { TaskAlerts.hold($0, $1) }
             check(kinds(held) == ["할일e", "일정e0", "남은2"], "집중 중 알림: 같은 일정·남은 할 일은 마지막 것만 \(kinds(held))")
+            check(TaskAlerts.isStart(.event(ev, minutes: 0)) && !TaskAlerts.isStart(.event(ev, minutes: 60)) && !TaskAlerts.isStart(.todo(todo)), "집중 중에도 일정 시작 알림은 바로")
             var other = todo; other.id = "x"
             check(TaskAlerts.fresh(.todo(todo), ids: []) == nil && TaskAlerts.fresh(.nudge([todo]), ids: ["x"]) == nil
                   && TaskAlerts.fresh(.nudge([todo, other]), ids: ["x"]).map { kinds([$0]) } == ["남은1"], "집중 뒤 알림: 그 사이 끝낸 것은 뺌")
