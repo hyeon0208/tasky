@@ -23,6 +23,9 @@ assert.deepEqual(pickRelease([rel({ assets: [asset('notes.txt')] })]).assets, { 
 // 참조 파일이 모두 있는지
 const refs = [...html.matchAll(/(?:src|poster)="((?:media|img)\/[^"]+)"/g)].map(m => m[1]);
 for (const f of html.match(/'\d\d-[a-z]+'/g).map(s => s.slice(1, -1))) refs.push(`media/${f}.mp4`, `media/${f}.jpg`);
+refs.push(...[...html.matchAll(/url\((img\/[^)]+)\)/g)].map(m => m[1]));
+// 2.0.0에서 없앤 기능을 다시 소개하지 않는다
+assert.doesNotMatch(html, /원형 메뉴|알약|오늘 카드/);
 const missing = refs.filter(p => !existsSync(new URL(`../${p}`, import.meta.url)));
 assert.deepEqual(missing, []);
 // CSS로 img 가로를 정하면 높이도 정해야 함(태그 height 속성이 남아 늘어남)
