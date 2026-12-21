@@ -124,6 +124,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             self.petView.needsDisplay = true
             self.updateDockPill()
         }
+        NotificationCenter.default.addObserver(forName: InfoMode.changed, object: nil, queue: .main) { [weak self] _ in self?.updateDockPill() }
         // F34 12단계: 집중을 켜고 끄면 알약 틴트·남은 시간
         NotificationCenter.default.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -232,7 +233,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func dockHover(_ inside: Bool) {
         dockHoverWork?.cancel()
-        guard inside, !dockPillWanted, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }   // 오늘 카드·메뉴가 열려 있으면 알약은 안 띄운다
+        guard inside, !dockPillWanted, InfoMode.current == .hover, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }   // 오늘 카드·메뉴가 열려 있으면 알약은 안 띄운다
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.spot == .dock, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }
             self.dockPillWanted = true
@@ -258,7 +259,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private func updateDockPill() {
         let first = neighbors().first { $0.spot == .dock && $0.isVisible }
         let mine = spot == .dock && pet.isVisible && (first.map { $0 === self } ?? true)
-        guard mine, dockPillWanted, DockWatch.info.bottom, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else {
+        guard mine, InfoMode.current.shows(hovered: dockPillWanted), DockWatch.info.bottom, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else {
             if spot != .dock { dockPillWanted = false }
             if let d = dockPill, d.panel.isVisible { d.hide(); setRowKeys(0) }
             return
@@ -271,7 +272,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             return d
         }()
         d.info = pillInfo()
-        if d.panel.isVisible { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
+        if d.panel.isVisible, InfoMode.current != .always { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
         let body = bodyFrame
         let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
         let floor = (hiddenDock ? screen.frame.minY : DockWatch.top(of: screen)) + 8
@@ -305,6 +306,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             if spot.isDocked {   // 알약을 잡으면 보통 펫 크기로 돌아와 커서 아래에 온다
                 TodayCard.shared.close()   // 알약 기준으로 놓인 카드는 닫는다
                 spot = .free
+                updateDockPill()   // 끄는 동안 Dock 알약이 남지 않게
                 hoverWork?.cancel()
                 petView.island = nil
                 petView.clipBelow = 0
@@ -555,7 +557,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if TodayCard.shared.isOpen, !typing { TodayCard.shared.close(); return }
         hideDockPill()
         if !TodayCard.shared.isOpen {
-            TodayCard.shared.onClose = {}
+            TodayCard.shared.onClose = { [weak self] in self?.updateDockPill() }   // 정보 보기 '항상'이면 알약이 돌아온다
             // F34: 메뉴처럼 자리마다 여는 방향(Dock = 곰 머리 위, 사용자 결정 2026-12-05)
             TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet, growFrom: nil,
                                   placer: { [weak self] size in
@@ -604,6 +606,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
     }
     var headImage: NSImage? { petView.character?.head }
+    /// 처음 실행: Dock 뒤에서 올라온다(design 처음 실행)
+    func riseFromDock() {
+        guard spot == .dock else { return }
+        pet.setFrame(pet.frame.offsetBy(dx: 0, dy: -pet.frame.height * 0.6), display: true)
+        place(animated: true)
+    }
     func celebrateFocus() { petView.react(.jobDone) }
 
     // MARK: F34 12단계 펫 모드
@@ -694,7 +702,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             guard let self else { return .zero }
             return MenuPlace.frame(spot: self.spot, body: self.bodyFrame, size: size, in: self.screen.visibleFrame)
         }
-        if !wasOpen, MenuList.shared.isOpen { hideDockPill() }
+        if !wasOpen, MenuList.shared.isOpen {
+            hideDockPill()
+            MenuList.shared.onClose = { [weak self] in self?.updateDockPill() }
+        }
     }
 
     /// 메뉴·오늘 카드가 열리면 Dock 알약은 숨긴다(열린 것이 더 많이 보여 줌)
@@ -1012,16 +1023,20 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("곰 누르기"), popup(ClickAction.choices.map(\.title), selected: ClickAction.choices.firstIndex { $0.id == ClickAction.current } ?? 0) {
                     ClickAction.current = ClickAction.choices[$0].id },
                  hint("왼쪽 한 번 누르면 할 일. 오른쪽 클릭은 늘 메뉴, 두 번 누르기는 투데이뷰예요.")],
-                [label("테마"), popup(Theme.allCases.map(\.title), selected: Theme.allCases.firstIndex(of: Theme.current) ?? 0) { Theme.current = Theme.allCases[$0] },
-                 hint("알약 바·투데이뷰에 함께 적용돼요")],
                 [label("24시간제로 보기"), check(ClockMode.hour24) { ClockMode.hour24 = $0 }],
                 // F26: 작업 구슬은 꺼 둠(머리 위 칩으로 대신): 펫 위에 작업 구슬 설정
                 [label("초까지 보기"), check(ClockMode.showSeconds) { ClockMode.showSeconds = $0 }],
             ])])),
-            SettingsTab(id: "pet", title: "펫", symbol: "pawprint", content: SettingsTabs.grid([("이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", [
-                [label("캐릭터"), popup(Self.characters.map(\.1), selected: Self.characters.firstIndex { $0.0 == characterName } ?? 0) { [weak self] in
-                    self?.characterName = Self.characters[$0].0 }],
+            SettingsTab(id: "pet", title: "캐릭터", symbol: "pawprint", content: SettingsTabs.grid([("이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", [
+                [NSView(), CharacterPicker(Self.characters.map { ($0.0, $0.0 == "bear" ? "곰 (기본)" : $0.1) }, selected: characterName) { [weak self] in self?.characterName = $0 }],
                 [label("크기"), sizeRow],
+            ]), ("모든 펫에 적용", [
+                [label("정보 보기"), popup(InfoMode.allCases.map(\.title), selected: InfoMode.allCases.firstIndex(of: InfoMode.current) ?? 0) { InfoMode.current = InfoMode.allCases[$0] },
+                 hint("Dock에 있을 때 머리 위 알약을 언제 띄울지. 화면 가장자리에서는 늘 보여요")],
+                [label("펼침 지연"), popup(PillHover.choices.map { "\($0)초" }, selected: PillHover.choices.firstIndex(of: PillHover.dwell) ?? 1) { PillHover.dwell = PillHover.choices[$0] },
+                 hint("알약에 커서를 이만큼 올려 두면 펼쳐져요")],
+                [label("테마"), popup(Theme.allCases.map(\.title), selected: Theme.allCases.firstIndex(of: Theme.current) ?? 0) { Theme.current = Theme.allCases[$0] },
+                 hint("알약·투데이뷰·메뉴·작업 보드에 함께 적용돼요")],
             ])])),
             SettingsTab(id: "keyboard", title: "키보드", symbol: "keyboard", content: SettingsTabs.grid([
                 ("여기서 쳐 보기", [[NSView(), keyTest]]),
@@ -1091,7 +1106,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("곰"), NSTextField(labelWithString: "누르기: 투데이뷰 · 오른쪽 클릭: 기능 메뉴")],
             ])])),
         ]
-        let tabView = SettingsTabs(tabs: tabs)
+        let tabView = SettingsTabs(tabs: tabs) { [weak self] in
+            self?.closeSettings()
+            AppShortcut.actions[.board]?()
+        }
         let size = tabView.frame.size
         let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: size))
         effect.material = .hudWindow
@@ -1694,6 +1712,7 @@ final class App: NSObject {
         let ids = UserDefaults.standard.stringArray(forKey: "pets") ?? []
         // F34: 여러 마리(사용자 결정 2026-12-03). F34 이전에 부른 펫(캐릭터를 고른 적 없음)은 첫 펫 말고는 띄우지 않는다
         for (k, id) in ids.enumerated() where k == 0 || UserDefaults.standard.string(forKey: "pet.\(id).pixelCharacter") != nil { spawn(id: id) }
+        let firstRun = pets.isEmpty || FirstUse.sample
         if pets.isEmpty { addPet() }
         if let first = pets.first(where: \.hasSpot) { keepOneSpot(first) }
         saveList()
@@ -1735,6 +1754,11 @@ final class App: NSObject {
             DoneToast.show(text: "집중 \(FocusSession.minutes)분 끝! 잠깐 쉬어요", symbol: "timer")
         }
         AppShortcut.register()
+        // F34 13단계 처음 실행(design 14): 곰이 Dock 뒤에서 올라오고, 기능 설명이 붙은 메뉴 막대 메뉴를 한 번 열어 보여 준다
+        if firstRun, !App.petsHidden {
+            Ticker.once("처음 실행 인사", 0.8) { [weak self] _ in self?.pets.first?.riseFromDock() }
+            Ticker.once("처음 실행 메뉴", 2) { [weak self] _ in self?.showStatusMenu() }
+        }
         SnapController.shared.start()   // F15: 켜져 있을 때만 단축키·마우스 감시
         Capture.shared.start()   // F22: 켜져 있을 때만 단축키
         FocusState.start()
@@ -1890,7 +1914,7 @@ final class App: NSObject {
         let petOut = ClosureMenuItem("캐릭터 꺼내기") { [weak self] in self?.takeOutPet() }
         petOut.image = NSImage(systemSymbolName: "pawprint", accessibilityDescription: nil)
         menu.addItem(petOut)
-        let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in self?.pets.first?.openSettingsFromMenu() }
+        let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in SettingsTabs.openNext("pet"); self?.pets.first?.openSettingsFromMenu() }
         change.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: nil)
         menu.addItem(change)
         menu.addItem(.separator())

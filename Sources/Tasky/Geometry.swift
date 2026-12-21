@@ -735,6 +735,9 @@ enum SelfTest {
             check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.2), inside: true), "알약 머묾: 0.2초는 안 펼침")
             check(PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.4), inside: true), "알약 머묾: 0.4초면 펼침")
             check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(1), inside: false), "알약 머묾: 지나가면(나감) 안 펼침")
+            check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.4), inside: true, dwell: 0.8), "알약 머묾: 지연 0.8초면 0.4초에 안 펼침")
+            check(InfoMode.always.shows(hovered: false) && InfoMode.hover.shows(hovered: true) && !InfoMode.hover.shows(hovered: false)
+                  && !InfoMode.never.shows(hovered: true), "정보 보기: 항상·갖다대면·안 봄")
         }
         // 메뉴 아이콘
         do {

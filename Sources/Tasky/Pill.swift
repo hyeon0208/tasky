@@ -86,11 +86,34 @@ struct PillInfo: Equatable {
 
 /// 0.4초 머물렀을 때만 펼친다(지나가기만 하면 안 펼침)
 enum PillHover {
-    static let dwell: TimeInterval = 0.4
-    static func shouldExpand(enteredAt: Date?, now: Date, inside: Bool) -> Bool {
+    /// 펼침 지연(설정 '캐릭터', design 53). 기본 0.4초
+    static let choices: [TimeInterval] = [0.2, 0.4, 0.8]
+    static var dwell: TimeInterval {
+        get { choices.first { $0 == UserDefaults.standard.double(forKey: "pillDwell") } ?? 0.4 }
+        set { UserDefaults.standard.set(newValue, forKey: "pillDwell") }
+    }
+    static func shouldExpand(enteredAt: Date?, now: Date, inside: Bool, dwell: TimeInterval = 0.4) -> Bool {
         guard inside, let enteredAt else { return false }
         return now.timeIntervalSince(enteredAt) >= dwell - 0.001   // 소수 오차
     }
+}
+
+/// 정보 보기(설정 '캐릭터', design 53): Dock 자리 곰 머리 위 알약을 언제 띄울지. 위·좌·우 자리는 알약이 곧 캐릭터라 늘 보인다
+enum InfoMode: String, CaseIterable {
+    case always, hover, never
+    var title: String {
+        switch self {
+        case .always: return "항상"
+        case .hover: return "갖다대면"
+        case .never: return "안 봄"
+        }
+    }
+    static let changed = Notification.Name("TaskyInfoModeChanged")
+    static var current: InfoMode {
+        get { UserDefaults.standard.string(forKey: "infoMode").flatMap(InfoMode.init) ?? .hover }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "infoMode"); NotificationCenter.default.post(name: changed, object: nil) }
+    }
+    func shows(hovered: Bool) -> Bool { self == .always || (self == .hover && hovered) }
 }
 
 /// 알약 그리기(PetView가 부른다). 유리는 뒤 PetRoot가 깔고, 여기서는 틴트·글자만

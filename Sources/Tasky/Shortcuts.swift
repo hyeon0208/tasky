@@ -82,7 +82,9 @@ enum AppShortcut: String, CaseIterable {
 enum FirstUse {
     private static func key(_ s: AppShortcut) -> String { "used." + s.rawValue }
     static func mark(_ s: AppShortcut) { UserDefaults.standard.set(true, forKey: key(s)) }
-    static func isNew(_ s: AppShortcut) -> Bool { !UserDefaults.standard.bool(forKey: key(s)) }
+    /// 개발 확인용: `TASKY_SAMPLE_FIRST=1`이면 처음 실행처럼 보인다(저장값은 그대로)
+    static let sample = ProcessInfo.processInfo.environment["TASKY_SAMPLE_FIRST"] != nil
+    static func isNew(_ s: AppShortcut) -> Bool { sample || !UserDefaults.standard.bool(forKey: key(s)) }
     static func reset() { AppShortcut.allCases.forEach { UserDefaults.standard.removeObject(forKey: key($0)) } }
 }
 

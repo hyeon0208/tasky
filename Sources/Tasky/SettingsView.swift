@@ -27,7 +27,12 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "settingsTab") }
     }
 
-    init(tabs: [SettingsTab]) {
+    /// 다음에 열 탭을 정한다(메뉴 '캐릭터 바꾸기…')
+    static func openNext(_ id: String) { lastTab = id }
+    private let openBoard: () -> Void
+
+    init(tabs: [SettingsTab], openBoard: @escaping () -> Void) {
+        self.openBoard = openBoard
         self.tabs = tabs
         super.init(frame: CGRect(origin: .zero, size: Self.size))
         // F26 I: 맨 위 '처음' = 기능 카드(누르면 그 탭으로). 개발자·정보는 카드에 넣지 않는다
@@ -74,9 +79,12 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     /// 3열 카드: 색 아이콘 + 이름 + 한 줄 설명
     private func homeCards(_ features: [SettingsTab]) -> NSView {
-        let cards: [NSView] = features.map { t in
+        // F34: 작업 보드는 설정 탭이 없어 누르면 보드를 연다
+        let board = SettingsTab(id: "board", title: "작업 보드", symbol: "square.grid.3x2", content: NSView())
+        let cards: [NSView] = ([board] + features).map { t in
             let card = CardButton()
             card.onClick = { [weak self] in
+                if t.id == "board" { self?.openBoard(); return }
                 guard let self, let i = self.tabs.firstIndex(where: { $0.id == t.id }) else { return }
                 self.select(i)
             }
@@ -111,9 +119,9 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     static let blurb: [String: String] = [
-        "general": "보이는 방식·원형 메뉴·움직임", "pet": "이 곰의 모양·크기", "alerts": "작업이 끝나거나 기다릴 때",
+        "general": "보이는 방식·곰 누르기·시계", "pet": "고르기·크기·정보 보기·테마", "board": "카테고리별로 쌓아 두고 꺼내 쓰기",
         "keyboard": "한영 전환 키", "clipboard": "복사한 것 다시 쓰기", "snap": "창을 반·4분의 1로",
-        "capture": "영역·창 찍기, 글자 인식", "tasks": "미리 알림·캘린더, 빠른 실행",
+        "capture": "영역·창 찍기, 글자 인식", "tasks": "미리 알림·캘린더, 빠른 실행", "awake": "정한 시간 동안 깨어 있기",
     ]
 
     func select(_ i: Int) {
@@ -178,7 +186,7 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case "home": .systemPink
         case "general": .systemGray
         case "pet": .systemOrange
-        case "alerts": .systemRed
+        case "board": .systemRed
         case "keyboard": .systemBlue
         case "clipboard": .systemTeal
         case "snap": .systemIndigo
@@ -404,6 +412,50 @@ enum ClockMode: String, CaseIterable {
         let sec = seconds ? String(format: ":%02d", s) : ""
         if hour24 { return String(format: "%02d:%02d", h, m) + sec }
         return String(format: "%@ %d:%02d", h < 12 ? "오전" : "오후", h % 12 == 0 ? 12 : h % 12, m) + sec
+    }
+}
+
+/// 캐릭터 고르기 카드(design 53): 그림 + 이름, 고른 카드는 파란 테두리
+final class CharacterPicker: NSStackView {
+    private var cards: [(id: String, view: CardButton)] = []
+    init(_ list: [(String, String)], selected: String, pick: @escaping (String) -> Void) {
+        super.init(frame: .zero)
+        spacing = 14
+        for (id, name) in list {
+            let card = CardButton()
+            card.wantsLayer = true
+            card.layer?.cornerRadius = 12
+            card.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+            let art = NSImageView()
+            art.image = Character(bundled: id).image(.idle)
+            art.imageScaling = .scaleProportionallyUpOrDown
+            art.wantsLayer = true
+            art.layer?.magnificationFilter = .nearest   // 픽셀 그림: 96pt = 그림 1px당 레티나 2px
+            let title = NSTextField(labelWithString: name)
+            title.font = .systemFont(ofSize: 13, weight: .semibold)
+            for v in [art, title] { v.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(v) }
+            NSLayoutConstraint.activate([
+                card.widthAnchor.constraint(equalToConstant: 150), card.heightAnchor.constraint(equalToConstant: 140),
+                art.widthAnchor.constraint(equalToConstant: 96), art.heightAnchor.constraint(equalToConstant: 96),
+                art.centerXAnchor.constraint(equalTo: card.centerXAnchor), art.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+                title.centerXAnchor.constraint(equalTo: card.centerXAnchor), title.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            ])
+            card.setAccessibilityElement(true)
+            card.setAccessibilityRole(.radioButton)
+            card.setAccessibilityLabel(name)
+            card.onClick = { [weak self] in self?.mark(id); pick(id) }
+            cards.append((id, card))
+            addArrangedSubview(card)
+        }
+        mark(selected)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private func mark(_ id: String) {
+        for c in cards {
+            c.view.layer?.borderWidth = c.id == id ? 3 : 0
+            c.view.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            c.view.setAccessibilityValue(c.id == id)
+        }
     }
 }
 
