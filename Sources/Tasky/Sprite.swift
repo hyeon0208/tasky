@@ -44,10 +44,8 @@ enum Sprite {
     static func anims(_ m: Motion, p: CGFloat) -> [Anim] {
         let y = "transform.translation.y", x = "transform.translation.x"
         switch m {
-        case .none, .turn: return []
-        case .breathe: return [Anim(path: y, values: [0, p], duration: 2.4, forever: true)]
-        case .breatheSlow: return [Anim(path: y, values: [0, p], duration: 3.2, forever: true)]
-        case .breatheRest: return [Anim(path: y, values: [0, p], duration: 5, forever: true)]
+        // 가만히 있을 때는 움직이지 않는다(위아래 들썩임이 거슬린다는 사용자 의견, 2026-12-08). 눈 깜빡임·시선만.
+        case .none, .turn, .breathe, .breatheSlow, .breatheRest: return []
         case .hop: return [Anim(path: y, values: [0, 6 * p, 0], duration: 0.35, discrete: false)]
         case .jumpTwice: return [Anim(path: y, values: [0, 10 * p, 0, 5 * p, 0], duration: 0.8, discrete: false)]
         case .sway, .wave: return [Anim(path: x, values: [0, p, 0, -p, 0], duration: 1.2)]

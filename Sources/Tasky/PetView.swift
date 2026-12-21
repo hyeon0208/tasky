@@ -26,6 +26,8 @@ final class FloatingPanel: NSPanel {
 
 protocol PetViewDelegate: AnyObject {
     func petClicked()
+    /// F34 12단계: 핀치로 크기
+    func petMagnified(_ m: CGFloat)
     /// F26: 두 번 누르기 → 빠른 실행
     func petDoubleClicked()
     /// F34: 오른쪽 클릭(또는 control+클릭) → 세로 메뉴
@@ -310,6 +312,7 @@ final class PetView: NSView {
     static let doubleClickWindow: TimeInterval = 0.22
 
     override func rightMouseDown(with event: NSEvent) { delegate?.petRightClicked() }
+    override func magnify(with event: NSEvent) { delegate?.petMagnified(event.magnification) }
     private var pendingClick: DispatchWorkItem?
     private var lastClickUp: TimeInterval = 0
 
@@ -531,9 +534,7 @@ extension PetView {
         }
         switch m {
         case .none, .turn: break
-        case .breathe: kf("transform.scale.y", [1, 1.025, 1], 4, forever: true)
-        case .breatheSlow: kf("transform.scale.y", [1, 1.035, 1], 6, forever: true)
-        case .breatheRest: kf("transform.scale.y", [1, 1.06, 1], 10, times: [0, 0.4, 1], forever: true)   // 4초 들숨·6초 날숨
+        case .breathe, .breatheSlow, .breatheRest: break   // 가만히 있을 때는 고정(사용자 의견 2026-12-08)
         case .hop: kf("transform.translation.y", [0, h * 0.1, 0], 0.35)
         case .jumpTwice: kf("transform.translation.y", [0, h * 0.14, 0, h * 0.08, 0], 0.8)
         case .sway: kf("transform.rotation.z", [0, 0.12, -0.12, 0.12, -0.12, 0], 1.1)

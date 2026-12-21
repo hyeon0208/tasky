@@ -895,6 +895,9 @@ enum SelfTest {
                     check(a.values.allSatisfy { ($0 / p).rounded() == $0 / p }, "\(m): 그림 픽셀 단위로만 이동")
                 }
             }
+            check([Motion.breathe, .breatheSlow, .breatheRest].allSatisfy { Sprite.anims($0, p: p).isEmpty }, "가만히 있을 때는 들썩이지 않음")
+            let wv = CGRect(x: 0, y: 0, width: 1000, height: 800)
+            check(stride(from: 0.0, to: 1.0, by: 0.05).allSatisfy { r in [0, 400, 904].allSatisfy { x in let t = Walk.target(x: x, width: 96, in: wv, roll: r); return t >= 0 && t <= 904 && abs(t - x) >= 30 } }, "걷기 목표: 화면 안, 30pt 이상")
             let body = CGRect(x: 100, y: 0, width: 100, height: 100)
             check(Sprite.look(cursorX: 150, body: body) == 0 && Sprite.look(cursorX: 210, body: body) == 0, "몸 근처는 가운데")
             check(Sprite.look(cursorX: 60, body: body) == -1 && Sprite.look(cursorX: 300, body: body) == 1, "멀면 그쪽")

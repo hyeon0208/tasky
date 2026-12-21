@@ -1,11 +1,11 @@
 import AppKit
 
 // F34 7단계 알약 바(design 100~104): 접힘 = 지금 할 일 · 경과 · 작업 중 N · 다음 일정, 0.4초 머물면 펼침 = 작업 중 목록(⌘1~N) + 다음 일정 + 단축키.
-// 상태 틴트: 일정 임박(주황) · 완료 순간(초록) · 할 일 없음. 집중(남은 시간)은 12단계.
+// 상태 틴트: 일정 임박(주황) · 완료 순간(초록) · 할 일 없음 · 집중(남은 시간, 12단계).
 
 /// 알약에 보일 내용(순수 계산, 자체 검사 대상)
 struct PillInfo: Equatable {
-    enum Tint: Equatable { case none, soon, done }
+    enum Tint: Equatable { case none, soon, done, focus }
     struct Row: Equatable { var since: String; var title: String; var category: String }
     var tint: Tint = .none
     /// 굵은 첫 글(지금 할 일 · "10분 뒤 회의" · "완료! …")
@@ -27,7 +27,7 @@ struct PillInfo: Equatable {
     static let soonMinutes = 10
 
     static func make(items: [TaskItem], since: [String: Date], category: (String?) -> String?, done: (title: String, at: Date)?,
-                     now: Date, calendar: Calendar = .current) -> PillInfo {
+                     now: Date, calendar: Calendar = .current, focusEnd: Date? = nil) -> PillInfo {
         var p = PillInfo()
         let working = items.filter { $0.working && !$0.isEvent }
         p.count = working.count
@@ -51,6 +51,13 @@ struct PillInfo: Equatable {
             return p
         }
         let nextTime = next.map { [f.string(from: $0.date!)] } ?? []
+        if let e = focusEnd, e > now {   // 집중 중: 남은 분을 맨 앞에
+            p.tint = .focus
+            let left = "집중 \(Int((e.timeIntervalSince(now) / 60).rounded(.up)))분"
+            p.title = working.first?.title ?? left
+            p.subs = (working.isEmpty ? [] : [left]) + ["작업 중 \(working.count)"] + nextTime
+            return p
+        }
         if let w = working.first {
             p.title = w.title
             let e = elapsed(since[w.id], now: now, calendar: calendar)
@@ -108,6 +115,7 @@ enum PillDraw {
         case .none: nil
         case .soon: [NSColor(red: 0.96, green: 0.62, blue: 0.04, alpha: dark ? 0.55 : 0.6), NSColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 0.05)]
         case .done: [NSColor(red: 0.13, green: 0.77, blue: 0.37, alpha: dark ? 0.5 : 0.45), NSColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 0.05)]
+        case .focus: [NSColor(red: 0.39, green: 0.40, blue: 0.95, alpha: dark ? 0.5 : 0.4), NSColor(red: 0.39, green: 0.40, blue: 0.95, alpha: 0.05)]
         }
     }
 

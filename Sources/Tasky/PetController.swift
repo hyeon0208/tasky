@@ -124,6 +124,13 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             self.petView.needsDisplay = true
             self.updateDockPill()
         }
+        // F34 12단계: 집중을 켜고 끄면 알약 틴트·남은 시간
+        NotificationCenter.default.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if FocusSession.shared.isOn { self.stopWalk() }
+            if self.spot.hasPill, !self.hovering { self.place(animated: true) }
+            if self.spot == .dock { self.updateDockPill() }
+        }
         // F26: 칩의 '다음 일정'·남은 수는 시간이 지나면 바뀐다(1분마다 다시 그림)
         chipTimer = Ticker.every("칩 시간 갱신", 60) { [weak self] _ in
             guard let self else { return }
@@ -135,6 +142,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 guard let self, self.petView.base == .idle, Interaction.isSleepy(last: self.lastInteraction) else { return }
                 self.petView.react(.sleepy)
             },
+            Ticker.every("펫 걷기 정하기", 4) { [weak self] _ in self?.wanderTick() },   // F34 12단계 펫 모드
             Ticker.every("알약 시계 갱신", 15) { [weak self] _ in   // 펼친 알약의 분 단위 시계
                 guard let self, let i = self.petView.island, i.expanded else { return }
                 self.petView.island = self.islandContent(expanded: true)
@@ -212,7 +220,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private func pillInfo() -> PillInfo {
         let store = TaskStore.shared
         return PillInfo.make(items: TaskStore.anyOn ? store.items : [], since: store.workingSince,
-                             category: { store.categoryName($0) }, done: doneFlash, now: Date())
+                             category: { store.categoryName($0) }, done: doneFlash, now: Date(), focusEnd: FocusSession.shared.end)
     }
 
     /// F34 Dock 자리 알약(design 103): 독에 있는 곰에 커서를 0.3초 올려 두면 곰 머리 위에 뜬다(사용자 결정 2026-12-05).
@@ -356,6 +364,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         origin = pet.frame.origin
         place(animated: true)
         save()
+        onSettled(self)
         if petView.showsCharacter, let other = neighbors().first(where: { $0 !== self && $0.isVisible && Interaction.near(pet.frame, $0.frame) }) {
             petView.react(.friend)
             other.greet()
@@ -367,6 +376,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     /// 상호작용이 있으면 졸음 시계를 처음으로, 졸고 있으면 깬다
     private func touched() {
+        stopWalk()
         lastInteraction = Date()
         if petView.base == .sleepy { petView.base = .idle }
     }
@@ -561,14 +571,17 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         [[MenuList.Item(id: "today", title: "투데이뷰", symbol: "list.bullet") { [weak self] in self?.openToday() },
           MenuList.Item(id: "board", title: "작업 보드", symbol: "square.grid.3x2") { [weak self] in self?.openBoard() },
           MenuList.Item(id: "write", title: "할 일 적기", symbol: "plus") { [weak self] in self?.openToday(typing: true) },
-          MenuList.Item(id: "focus", title: "집중", symbol: "timer", action: nil)],   // 12단계
+          MenuList.Item(id: "focus", title: FocusSession.shared.isOn ? "집중 그만" : "집중", symbol: "timer") { FocusSession.shared.toggle() }],
          [MenuList.Item(id: "quickrun", title: "빠른 실행", symbol: "bolt") { [weak self] in self?.openQuickRun() },
           MenuList.Item(id: "drawer", title: "폴더 서랍", symbol: "folder") { [weak self] in self?.openDrawer(pinned: false) },
           MenuList.Item(id: "capture", title: "캡처", symbol: "camera.viewfinder") { [weak self] in self?.openCaptureStrip() },
           MenuList.Item(id: "awake", title: Awake.shared.isOn ? "잠 안 자기 끄기" : "잠 안 자기", symbol: "cup.and.saucer") {
               Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
           },
-          MenuList.Item(id: "pet", title: "펫 꺼내기", symbol: "pawprint", action: nil),   // 12단계 펫 모드
+          MenuList.Item(id: "pet", title: canRetire ? "들여보내기" : "펫 꺼내기", symbol: "pawprint") { [weak self] in
+              guard let self else { return }
+              self.canRetire ? self.onRetire(self) : self.onTakeOut()
+          },
           MenuList.Item(id: "settings", title: "설정…", symbol: "gearshape") { [weak self] in self?.openSettings() }]]
     }
 
@@ -587,10 +600,91 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         case .today: openToday()
         case .write: openToday(typing: true)
         case .board: TaskBoard.shared.isOpen ? TaskBoard.shared.close() : openBoard()
-        case .focus: NSSound.beep()   // 12단계
+        case .focus: FocusSession.shared.toggle()
         }
     }
     var headImage: NSImage? { petView.character?.head }
+    func celebrateFocus() { petView.react(.jobDone) }
+
+    // MARK: F34 12단계 펫 모드
+
+    /// App이 정한다: 펫 꺼내기 · 들여보내기 · 자리에 놓았을 때(자리 캐릭터는 하나)
+    var onTakeOut: () -> Void = {}
+    var onRetire: (PetController) -> Void = { _ in }
+    var onSettled: (PetController) -> Void = { _ in }
+    var hasSpot: Bool { spot != .free }
+    var character: String {
+        get { characterName }
+        set { characterName = newValue }
+    }
+    /// 바탕화면 펫이고 혼자가 아니면 메뉴에 '들여보내기'
+    private var canRetire: Bool { spot == .free && neighbors().count > 1 }
+
+    /// 자리를 다른 펫에게 내주고 바탕화면 펫이 된다(화면 가운데 근처)
+    func becomeFree() {
+        guard spot != .free else { return }
+        spot = .free
+        petView.island = nil
+        petView.clipBelow = 0
+        petView.peeking = false
+        let v = screen.visibleFrame
+        origin = CGPoint(x: v.midX - petSize.width / 2 + CGFloat.random(in: -120...120), y: v.midY - petSize.height / 2)
+        place(animated: true)
+        save()
+    }
+
+    /// 창을 닫고 저장한 값을 지운다(들여보내기)
+    func retire() {
+        stopWalk()
+        lifeTimers.forEach { $0.invalidate() }; lifeTimers = []
+        chipTimer?.invalidate()
+        if MenuList.shared.owner === self { MenuList.shared.close() }
+        setVisible(false)
+        let d = UserDefaults.standard
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("pet.\(id).") { d.removeObject(forKey: k) }
+    }
+
+    private var stepTimer: Timer?
+    private var magnifySum: CGFloat = 0
+
+    /// 4초마다: 바탕화면 펫이 한가하면 가끔 천천히 걷는다(화면 밖으로 안 나감, 창은 무시)
+    private func wanderTick() {
+        guard spot == .free, isVisible, stepTimer == nil, !resting, !hovering, petView.base == .idle, petView.island == nil,
+              !FocusSession.shared.isOn, MenuList.shared.owner !== self || !MenuList.shared.isOpen, !TodayCard.shared.isOpen,
+              Double.random(in: 0..<1) < 0.35 else { return }
+        let v = screen.visibleFrame
+        let goal = Walk.target(x: pet.frame.minX, width: pet.frame.width, in: v, roll: Double.random(in: 0..<1))
+        let p = pet.frame.width / Sprite.art   // 그림 1픽셀(pt): 그림 픽셀 단위로만 움직인다
+        let dir: CGFloat = goal > pet.frame.minX ? 1 : -1
+        petView.walkingRight = dir > 0
+        petView.base = .walk
+        stepTimer = Ticker.every("펫 걷기", 0.1) { [weak self] _ in
+            guard let self else { return }
+            var f = self.pet.frame
+            f.origin.x += dir * p
+            if (dir > 0 && f.minX >= goal) || (dir < 0 && f.minX <= goal) || f.minX < v.minX || f.maxX > v.maxX { self.stopWalk(); return }
+            f.origin.x = Sprite.snap(f.origin.x, backing: self.screen.backingScaleFactor)
+            self.pet.setFrame(f, display: true)
+        }
+    }
+
+    private func stopWalk() {
+        guard let t = stepTimer else { return }
+        t.invalidate(); stepTimer = nil
+        origin = pet.frame.origin
+        if petView.base == .walk { petView.base = .idle }
+        save()
+    }
+
+    /// 트랙패드 핀치로 크기 단계(작게·보통·크게, 정수 배율로만)
+    func petMagnified(_ m: CGFloat) {
+        guard !spot.hasPill else { return }
+        magnifySum += m
+        guard abs(magnifySum) > 0.3 else { return }
+        let next = min(max(sizeStep + (magnifySum > 0 ? 1 : -1), Sprite.steps.lowerBound), Sprite.steps.upperBound)
+        magnifySum = 0
+        if next != sizeStep { sizeStep = next }
+    }
 
     private func toggleMenu() {
         if TodayCard.shared.isOpen { TodayCard.shared.close() }
@@ -1598,8 +1692,11 @@ final class App: NSObject {
         counter = UserDefaults.standard.integer(forKey: "petCounter")
         super.init()
         let ids = UserDefaults.standard.stringArray(forKey: "pets") ?? []
-        if let id = ids.first { spawn(id: id) }   // 펫은 한 마리(사용자 결정 2026-10-30). 예전에 부른 다른 펫은 띄우지 않는다
+        // F34: 여러 마리(사용자 결정 2026-12-03). F34 이전에 부른 펫(캐릭터를 고른 적 없음)은 첫 펫 말고는 띄우지 않는다
+        for (k, id) in ids.enumerated() where k == 0 || UserDefaults.standard.string(forKey: "pet.\(id).pixelCharacter") != nil { spawn(id: id) }
         if pets.isEmpty { addPet() }
+        if let first = pets.first(where: \.hasSpot) { keepOneSpot(first) }
+        saveList()
         if App.petsHidden { pets.forEach { $0.setVisible(false) } }
         setUpStatusItem()
 
@@ -1628,7 +1725,15 @@ final class App: NSObject {
             }
         }
         QuickRun.register()
-        for s in [AppShortcut.today, .board, .write] { AppShortcut.actions[s] = { [weak self] in self?.runShortcut(s) } }   // 집중은 12단계
+        for s in AppShortcut.allCases { AppShortcut.actions[s] = { [weak self] in self?.runShortcut(s) } }
+        // F34 12단계 집중: 켜는 동안 캐릭터 알림 동작은 미룬다(싱잉볼 쉼과 같은 방식), 끝나면 점프 + 알림
+        NotificationCenter.default.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
+            FocusSession.shared.isOn ? self?.awayStart("focus") : self?.awayEnd("focus")
+        }
+        FocusSession.shared.onFinish = { [weak self] in
+            self?.pets.filter(\.isVisible).forEach { $0.celebrateFocus() }
+            DoneToast.show(text: "집중 \(FocusSession.minutes)분 끝! 잠깐 쉬어요", symbol: "timer")
+        }
         AppShortcut.register()
         SnapController.shared.start()   // F15: 켜져 있을 때만 단축키·마우스 감시
         Capture.shared.start()   // F22: 켜져 있을 때만 단축키
@@ -1671,7 +1776,32 @@ final class App: NSObject {
         pet.onBowl = { [weak self] in self?.openBowl(from: $0) }
         pet.neighbors = { [weak self] in self?.pets ?? [] }
         pet.setAwake(Awake.shared.isOn)
+        pet.onTakeOut = { [weak self] in self?.takeOutPet() }
+        pet.onRetire = { [weak self] in self?.retirePet($0) }
+        pet.onSettled = { [weak self] p in self?.keepOneSpot(p) }
         pets.append(pet)
+    }
+
+    /// F34 12단계 펫 꺼내기: 바탕화면에 새 펫(아직 안 꺼낸 캐릭터부터)
+    private func takeOutPet() {
+        let used = Set(pets.map(\.character))
+        let id = UUID().uuidString
+        UserDefaults.standard.set((PetController.characters.first { !used.contains($0.0) } ?? PetController.characters[0]).0, forKey: "pet.\(id).pixelCharacter")
+        spawn(id: id)
+        saveList()
+    }
+
+    private func retirePet(_ p: PetController) {
+        guard pets.count > 1 else { return }
+        p.retire()
+        pets.removeAll { $0 === p }
+        saveList()
+    }
+
+    /// 자리(Dock·메뉴 막대·가장자리)에 붙는 캐릭터는 하나: 새로 붙은 펫이 있으면 앞의 펫은 바탕화면 펫이 된다
+    private func keepOneSpot(_ p: PetController) {
+        guard p.hasSpot else { return }
+        pets.filter { $0 !== p && $0.hasSpot }.forEach { $0.becomeFree() }
     }
 
     // MARK: 자리 비움 (F8)
@@ -1757,7 +1887,7 @@ final class App: NSObject {
             featureItems[s] = item
         }
         menu.addItem(.separator())
-        let petOut = NSMenuItem(title: "캐릭터 꺼내기  (준비 중)", action: nil, keyEquivalent: "")   // 12단계 펫 모드
+        let petOut = ClosureMenuItem("캐릭터 꺼내기") { [weak self] in self?.takeOutPet() }
         petOut.image = NSImage(systemSymbolName: "pawprint", accessibilityDescription: nil)
         menu.addItem(petOut)
         let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in self?.pets.first?.openSettingsFromMenu() }
@@ -1870,7 +2000,7 @@ final class App: NSObject {
             FirstUse.mark(s)
             TaskBoard.shared.onOpenSettings = { [weak self] in self?.pets.first?.openSettingsFromMenu() }
             TaskBoard.shared.isOpen ? TaskBoard.shared.close() : TaskBoard.shared.open(on: NSScreen.main ?? NSScreen.screens[0])
-        case .focus: NSSound.beep()
+        case .focus: FirstUse.mark(s); FocusSession.shared.toggle()
         }
     }
 
@@ -1907,7 +2037,7 @@ final class App: NSObject {
         statusHeader.update(head: pets.first?.headImage, items: TaskStore.anyOn ? TaskStore.shared.items : [])
         for (s, item) in featureItems {
             let on = AppShortcut.actions[s] != nil
-            item.title = s.title + (on ? "" : "  (준비 중)")
+            item.title = (s == .focus && FocusSession.shared.isOn ? "집중 그만" : s.title) + (on ? "" : "  (준비 중)")
             item.action = on ? #selector(ClosureMenuItem.run) : nil
             if #available(macOS 14.4, *) { item.subtitle = FirstUse.isNew(s) ? s.hint : nil }   // 처음 쓸 때만 한 줄 설명
             // 시스템과 겹친 단축키는 옆에 표시하지 않는다(눌러도 Tasky로 오지 않음)
