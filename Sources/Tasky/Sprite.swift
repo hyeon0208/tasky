@@ -84,6 +84,13 @@ enum Sprite {
         return (dx < 0 ? -x : x, ay < 0.6 ? 0 : ay < 3 ? 1 : 2)
     }
 
+    /// 하트 같은 효과가 뜨는 자리(여기서 자기 높이의 1.4배만큼 떠오른다). 빼꼼이면 창 위쪽이 비어 있으니 귀 바로 옆에서 작게
+    static func effectFrame(peekBody b: CGRect?, size: CGFloat) -> CGRect {
+        guard let b else { return CGRect(x: size * 0.7, y: size * 0.72, width: size * 0.26, height: size * 0.26) }
+        let e = size * 0.16
+        return CGRect(x: b.maxX * size - e * 0.6, y: b.maxY * size - e * 0.6, width: e, height: e)
+    }
+
     /// 머리 자르기: 몸 위쪽 정사각형(비트맵 좌표, 위가 0). 한 변은 몸 너비, 짝수 픽셀, 그림 안.
     static func headCrop(body: CGRect, size: Int) -> CGRect {
         let n = CGFloat(size)

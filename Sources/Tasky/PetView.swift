@@ -48,7 +48,7 @@ final class PetView: NSView {
     var isSquare: Bool { character?.resolve(.idle) != nil }
     var mirrored = false { didSet { needsDisplay = true } }
     /// F34 Dock 자리: 쉬는 동안 빼꼼 그림(머리와 앞발만)을 쓴다
-    var peeking = false { didSet { if peeking != oldValue { show() } } }
+    var peeking = false { didSet { if peeking != oldValue { needsLayout = true; show() } } }
     /// F34: 잠 안 자기 켜짐 = 각성 얼굴(평소·시선·깜빡임·졸음 대신, 그림이 있을 때만)
     var awake = false { didSet { if awake != oldValue { show() } } }
     /// F34 Dock 자리: 창 아래에서 이만큼(pt)은 그리지 않는다. 독은 반투명이라 뒤에 두기만 하면 몸이 비쳐 보여서, 독 윗선 아래를 잘라 낸다
@@ -168,8 +168,7 @@ final class PetView: NSView {
         let backing = window?.backingScaleFactor ?? 2   // F34: 화면 픽셀에 맞춰 흐림 방지
         faceLayer.position = CGPoint(x: Sprite.snap(r.width / 2, backing: backing), y: Sprite.snap(r.height / 2 - (island == nil ? r.height * Self.floor : 0), backing: backing))
         faceLayer.contentsScale = backing
-        let e = bounds.width * 0.26
-        effectLayer.frame = CGRect(x: bounds.width * 0.7, y: bounds.height * 0.72, width: e, height: e)
+        effectLayer.frame = Sprite.effectFrame(peekBody: peeking ? bodyUnit : nil, size: bounds.width)
         CATransaction.commit()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -413,6 +412,8 @@ extension PetView {
 
     /// 지금 캐릭터 그림을 보여 주고 있는지(아니면 콩깍지)
     var showsCharacter: Bool { faceLayer.contents != nil }
+    /// 지금 보이는 얼굴 그림(자체 검사용)
+    var faceImage: NSImage? { faceLayer.contents as? NSImage }
 
     /// 표정은 그대로 두고 효과만 잠깐(싱잉볼을 칠 때 음표)
     func flash(_ effect: Effect) {
@@ -455,7 +456,7 @@ extension PetView {
     private func show() {
         let s = transient ?? base
         let r = Reaction.of(s)
-        setFace(peeking && transient == nil && (r.pose == .idle || r.pose == .sleep) ? .peek : r.pose)
+        setFace(r.pose)   // 빼꼼이면 setFace가 빼꼼 얼굴로 바꾼다(졸면 감은 눈)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let flip = (s == .walk && walkingRight) || r.motion == .turn

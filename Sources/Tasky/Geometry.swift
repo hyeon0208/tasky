@@ -185,6 +185,14 @@ enum SelfTest {
             let bear = Character(bundled: "bear")
             check(bear.peekFace(awake: false, closed: false, gaze: (-2, 2))?.size == NSSize(width: 96, height: 96)
                   && bear.peekFace(awake: true, closed: false, gaze: (2, 0)) != nil && bear.peekFace(awake: false, closed: true, gaze: (0, 0)) != nil, "빼꼼 시선 그림")
+            let ef = Sprite.effectFrame(peekBody: CGRect(x: 0.25, y: 0.03, width: 0.41, height: 0.31), size: 144)
+            check(ef.minY < 0.34 * 144 && ef.minY > 0.2 * 144 && ef.maxY < 0.45 * 144, "빼꼼 효과: 머리 바로 옆에서 \(ef)")
+            do {   // 졸면 눈을 감는다(뜬 채로 졸던 것)
+                let v = PetView(frame: CGRect(x: 0, y: 0, width: 96, height: 96)); v.character = bear; v.peeking = true
+                v.react(.sleepy)
+                check(v.faceImage === bear.peekFace(awake: false, closed: true, gaze: (0, 0)), "빼꼼 졸음: 감은 눈")
+                v.stopTimers()
+            }
             check(PeekVariant.allCases.allSatisfy { v in [true, false].allSatisfy { bear.peekFace(awake: $0, closed: false, gaze: (0, 0), variant: v) != nil } }, "빼꼼 귀·앞발 그림")
             check(Sprite.emerge.last!.down == 0 && Sprite.hide.last!.down >= 30 && Sprite.perk.last!.variant == .plain && Sprite.tap.last!.variant == .plain, "Dock 모션: 끝나면 제자리")
             check(Sprite.peekAnims(.hop, p: 1).allSatisfy { $0.values.allSatisfy { $0 <= 0 } } && !Sprite.peekAnims(.jumpTwice, p: 1).isEmpty, "빼꼼 움직임: 독 뒤로만 들어갔다 나온다")
@@ -323,7 +331,7 @@ enum SelfTest {
         // F11 반응 표와 판정
         let held: Set<Situation> = [.idle, .sleepy, .drag, .fileNear, .converting, .rest, .walk]
         check(Situation.allCases.allSatisfy { (Reaction.of($0).seconds == 0) == held.contains($0) }, "바탕 상황만 계속, 나머지는 잠깐")
-        check(Reaction.of(.jobDone).pose == .jump && Reaction.of(.jobWaiting).effect == .exclaim && Reaction.of(.sleepy).effect == .zz, "상황 표")
+        check(Reaction.of(.jobDone).pose == .jump && Reaction.of(.jobWaiting).effect == .exclaim && Reaction.of(.sleepy).effect == nil, "상황 표")
         let t0 = Date(timeIntervalSince1970: 1000)
         check(!Interaction.isSleepy(last: t0, now: t0.addingTimeInterval(299)) && Interaction.isSleepy(last: t0, now: t0.addingTimeInterval(300)), "5분이면 졸기")
         let sq = CGSize(width: 120, height: 120)

@@ -261,7 +261,7 @@ struct Reaction: Equatable {
     static func of(_ s: Situation) -> Reaction {
         switch s {
         case .idle: Reaction(pose: .idle, motion: .breathe, effect: nil, seconds: 0)
-        case .sleepy: Reaction(pose: .sleep, motion: .breatheSlow, effect: .zz, seconds: 0)
+        case .sleepy: Reaction(pose: .sleep, motion: .breatheSlow, effect: nil, seconds: 0)   // 졸음 표시(zz)는 뺐다(사용자 결정 2026-12-21). 감은 눈으로만
         case .pet: Reaction(pose: .happy, motion: .sway, effect: .heart, seconds: 1.2)
         case .drag: Reaction(pose: .dangle, motion: .pendulum, effect: nil, seconds: 0)
         case .land: Reaction(pose: .squish, motion: .squish, effect: nil, seconds: 0.4)
