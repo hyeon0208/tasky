@@ -151,11 +151,23 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         ]
     }
 
-    func setVisible(_ visible: Bool) {
+    /// `animated`: Dock에서 두리번거리며 나오고 쏙 들어간다(꺼내기·들여보내기)
+    func setVisible(_ visible: Bool, animated: Bool = false) {
         if !visible { briefingWindow?.close() }
         closeDrawer()
         if !visible { closeSettings() }
-        if visible { place(animated: false); pet.orderFrontRegardless() } else { pet.orderOut(nil); if DockOnly.on { DockWatch.setNeeded(false) } }
+        if visible {
+            place(animated: false)
+            if animated, spot == .dock { petView.slide(Sprite.emerge) }
+            pet.orderFrontRegardless()
+        } else {
+            let hide = { [weak self] in
+                self?.pet.orderOut(nil)
+                self?.updateDockPill()
+                if DockOnly.on { DockWatch.setNeeded(false) }
+            }
+            if animated, spot == .dock { hideDockPill(); petView.slide(Sprite.hide, done: hide) } else { hide() }
+        }
         updateDockPill()
     }
 
@@ -623,8 +635,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 처음 실행: Dock 뒤에서 올라온다(design 처음 실행)
     func riseFromDock() {
         guard spot == .dock else { return }
-        pet.setFrame(pet.frame.offsetBy(dx: 0, dy: -pet.frame.height * 0.6), display: true)
-        place(animated: true)
+        petView.slide(Sprite.emerge)
     }
     func celebrateFocus() { petView.react(.jobDone) }
 
@@ -673,6 +684,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     /// 4초마다: 바탕화면 펫이 한가하면 가끔 천천히 걷는다(화면 밖으로 안 나감, 창은 무시)
     private func wanderTick() {
+        // Dock: 1분에 한 번쯤 앞발로 톡톡(한가할 때만, 집중 중에는 안 함)
+        if spot == .dock, isVisible, !resting, !hovering, dragOrigin == nil, petView.base == .idle, !FocusSession.shared.isOn,
+           !MenuList.shared.isOpen, !TodayCard.shared.isOpen, Double.random(in: 0..<1) < 0.07 { petView.play(Sprite.tap) }
         guard spot == .free, isVisible, stepTimer == nil, !resting, !hovering, petView.base == .idle, petView.island == nil,
               pet.childWindows?.contains(where: \.isVisible) != true,   // 설정·서랍·소식 창이 붙어 있으면 창까지 끌려간다
               !FocusSession.shared.isOn, MenuList.shared.owner !== self || !MenuList.shared.isOpen, !TodayCard.shared.isOpen,
@@ -1489,6 +1503,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let bar = pet.isVisible ? nil : App.menuBarAnchor()   // F26: 메뉴 막대만 쓰면 상태 칸 아래에
         guard pet.isVisible || bar != nil else { return }
         petView.react(.jobWaiting)
+        petView.play(Sprite.perk)
         if TaskStore.soundOn { NSSound(named: "Glass")?.play() }
         TaskAlertPanel.show(item, nextTo: bar?.frame ?? pet.frame, in: bar?.visible ?? screen.visibleFrame)
     }
@@ -2020,7 +2035,7 @@ final class App: NSObject {
         NotificationCenter.default.addObserver(forName: App.viewModeChanged, object: nil, queue: .main) { [weak self, weak shown] _ in
             shown?.state = App.petsHidden ? .off : .on
             TodayCard.shared.close()
-            self?.pets.forEach { $0.setVisible(!App.petsHidden) }
+            self?.pets.forEach { $0.setVisible(!App.petsHidden, animated: true) }
             self?.refreshStatusTitle()
         }
         if !DockOnly.on { menu.addItem(shown); menu.addItem(.separator()) }   // Dock 전용이면 '꺼내기·들여보내기'가 같은 일

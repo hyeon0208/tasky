@@ -67,6 +67,16 @@ enum Sprite {
         }
     }
 
+    /// Dock에서 나오기: 숨음 → 귀와 눈만 → 왼쪽·오른쪽 두리번 → 다 나옴. `down`은 내려간 그림 픽셀, `at`은 시각(초)
+    static let emerge: [(at: Double, down: CGFloat, gaze: (x: Int, up: Int))] =
+        [(0, 32, (0, 0)), (0.08, 24, (0, 0)), (0.16, 14, (0, 0)), (0.24, 7, (0, 0)), (0.55, 7, (-2, 0)), (1.0, 7, (2, 0)), (1.45, 7, (0, 1)), (1.6, 3, (0, 1)), (1.68, 0, (0, 0))]
+    /// 들어가기: 아래로 쏙
+    static let hide: [(at: Double, down: CGFloat, gaze: (x: Int, up: Int))] = [(0, 3, (0, 0)), (0.07, 10, (0, 0)), (0.14, 20, (0, 0)), (0.21, 32, (0, 0))]
+    /// 귀 쫑긋 두 번, 앞발 톡톡(왼·오른 두 번씩)
+    static let perk: [(at: Double, variant: PeekVariant)] = [(0, .ears), (0.18, .plain), (0.3, .ears), (0.9, .plain)]
+    static let tap: [(at: Double, variant: PeekVariant)] =
+        [(0, .pawLeft), (0.14, .plain), (0.28, .pawLeft), (0.42, .plain), (0.7, .pawRight), (0.84, .plain), (0.98, .pawRight), (1.12, .plain)]
+
     /// 빼꼼 시선: 눈을 옮길 그림 픽셀(좌우 -2…2, 위 0…2). `dx`·`dy`는 얼굴에서 커서까지, `size`는 창 크기
     static func gaze(dx: CGFloat, dy: CGFloat, size: CGFloat) -> (x: Int, up: Int) {
         let ax = abs(dx) / size, x = ax < 0.35 ? 0 : ax < 2 ? 1 : 2

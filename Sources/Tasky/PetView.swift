@@ -266,6 +266,12 @@ final class PetView: NSView {
     /// Dock 빼꼼 시선(좌우 -2…2, 위 0…2)과 눈을 감은 순간
     private var gaze: (x: Int, up: Int) = (0, 0)
     private var blinking = false
+    /// 귀·앞발 상태와 마지막으로 보인 표정(귀·앞발만 바꿔 다시 그릴 때)
+    private var variant = PeekVariant.plain { didSet { if variant != oldValue { setFace(face) } } }
+    private var face = Pose.idle
+    /// 나오기·들어가기·귀·앞발 순서. 새 순서를 시작하면 앞의 것은 버린다
+    private var playID = 0
+    private(set) var moving = false
     private var walkTimer: Timer?
 
     // MARK: 클릭과 끌기
@@ -426,6 +432,7 @@ extension PetView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let asked = pose
+        face = asked
         var pose = pose
         if awake, island == nil, let c = character {
             let a: Pose? = switch pose {
@@ -437,7 +444,7 @@ extension PetView {
         }
         // Dock에서는 무슨 일이 있어도 빼꼼 얼굴(일어선 그림으로 바꾸지 않는다). 웃음·졸음은 감은 눈
         let peek = peeking && island == nil
-        if peek, let f = character?.peekFace(awake: awake, closed: [.blink, .sleep, .happy].contains(asked), gaze: gaze) {
+        if peek, let f = character?.peekFace(awake: awake, closed: [.blink, .sleep, .happy].contains(asked), gaze: gaze, variant: variant) {
             faceLayer.contents = f
         } else {
             faceLayer.contents = island != nil ? character?.head : character?.image(peek ? (awake ? .awakePeek : .peek) : pose)   // F34: 알약에서는 머리 그림
@@ -473,8 +480,53 @@ extension PetView {
     /// 들여보낼 때: 반복 작업을 모두 멈춘다(남으면 앱이 꺼질 때까지 돈다)
     func stopTimers() {
         transientWork?.cancel()
+        playID += 1
         [blinkTimer, lookTimer, walkTimer].forEach { $0?.invalidate() }
         blinkTimer = nil; lookTimer = nil; walkTimer = nil
+    }
+
+    // MARK: Dock 모션(그림 픽셀 단위로 끊어 움직인다)
+
+    private func run(_ steps: [(at: Double, act: () -> Void)], done: @escaping () -> Void = {}) {
+        playID += 1
+        let id = playID
+        for (k, s) in steps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + s.at) { [weak self] in
+                guard let self, self.playID == id else { return }
+                s.act()
+                if k == steps.count - 1 { done() }
+            }
+        }
+    }
+
+    private var canPlay: Bool { peeking && island == nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    /// 귀 쫑긋·앞발 톡톡. 나오거나 들어가는 중이면 하지 않는다
+    func play(_ steps: [(at: Double, variant: PeekVariant)]) {
+        guard canPlay, !moving else { return }
+        run(steps.map { s in (s.at, { [weak self] in self?.variant = s.variant }) })
+    }
+
+    /// Dock 뒤에서 나오기·들어가기. 동작 줄이기면 바로 끝낸다
+    func slide(_ steps: [(at: Double, down: CGFloat, gaze: (x: Int, up: Int))], done: @escaping () -> Void = {}) {
+        guard canPlay else { sink(0); moving = false; done(); return }
+        moving = true
+        variant = .plain
+        sink(steps[0].down)   // 창이 보이기 전에 숨은 자리부터
+        run(steps.map { s in (s.at, { [weak self] in
+            guard let self else { return }
+            self.sink(s.down)
+            self.gaze = s.gaze
+            self.setFace(.idle)
+        }) }) { [weak self] in self?.moving = false; done() }
+    }
+
+    /// 몸을 그림 픽셀만큼 아래로
+    private func sink(_ px: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bodyLayer.setAffineTransform(CGAffineTransform(translationX: 0, y: -px * faceLayer.bounds.height / Sprite.art))
+        CATransaction.commit()
     }
 
     /// F34 시선: 쉬는 동안 커서가 몸 옆으로 멀리 가면 그쪽을 보는 그림(그림이 있을 때만)
@@ -485,7 +537,7 @@ extension PetView {
         guard transient == nil, base == .idle, island == nil else { return }
         if peeking {   // Dock: 눈이 커서를 따라간다
             lookTimer = Ticker.every("Dock 시선", 0.1) { [weak self] _ in
-                guard let self, let w = self.window, w.isVisible, self.transient == nil, self.base == .idle, !self.blinking else { return }
+                guard let self, let w = self.window, w.isVisible, self.transient == nil, self.base == .idle, !self.blinking, !self.moving else { return }
                 let m = NSEvent.mouseLocation, f = w.frame, b = self.bodyUnit
                 let g = Sprite.gaze(dx: m.x - (f.minX + b.midX * f.width), dy: m.y - (f.minY + b.midY * f.height), size: f.width)
                 guard g != self.gaze else { return }

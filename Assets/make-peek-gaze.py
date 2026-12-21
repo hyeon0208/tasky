@@ -1,4 +1,5 @@
 # Dock 빼꼼 곰의 시선·눈 감기 그림: bear-peek.png(·awake-peek)의 눈과 코를 픽셀 단위로 옮겨 만든다(PixelLab 안 씀).
+# 귀 쫑긋(-ears)·왼 앞발 들기(-pawl)·오른 앞발 들기(-pawr)는 시선 15칸을 그대로 둔 채 귀·앞발만 옮긴 판이다.
 # 결과: <이름>-gaze.png = 가로 5칸(-2…2, 왼→오) × 세로 3칸(0·1·2, 위로), 칸 96px. 쓰기: python3 Assets/make-peek-gaze.py
 from PIL import Image
 D = "Sources/Tasky/Resources/"
@@ -26,9 +27,29 @@ def split(name):
 def put(im, px, dx, dy):
     for x, y, c in px: im.putpixel((x + dx, y + dy), c)
 
+def ears(im):
+    """귀를 2픽셀 늘여 세운다: 귀 위쪽을 올리고 가운데 줄을 되풀이해 틈을 메운다"""
+    out = im.copy()
+    for x in list(range(24, 38)) + list(range(51, 64)):
+        for y in range(50, 57): out.putpixel((x, y), im.getpixel((x, y + 2)))
+        for y in (57, 58): out.putpixel((x, y), im.getpixel((x, 58)))
+    return out
+
+def paw(im, xs):
+    """앞발 하나를 3픽셀 든다. 아래쪽은 옛 밑동이 남지 않게 빈 칸까지 옮긴다"""
+    out = im.copy()
+    for x in xs:
+        for y in range(74, 82):
+            c = im.getpixel((x, y))
+            if c[3] or y >= 80: out.putpixel((x, y - 3), c)
+        for y in range(79, 82): out.putpixel((x, y), (0, 0, 0, 0))
+    return out
+
+VARIANTS = {"": lambda f: f, "-ears": ears, "-pawl": lambda f: paw(f, range(24, 34)), "-pawr": lambda f: paw(f, range(54, 64))}
+
 for name in ("bear-peek", "bear-awake-peek"):
     face, eyes, nose = split(name)
-    sheet = Image.new("RGBA", (96 * 5, 96 * 3))
+    sheets = {v: Image.new("RGBA", (96 * 5, 96 * 3)) for v in VARIANTS}
     for row, up in enumerate((0, 1, 2)):
         for col, dx in enumerate((-2, -1, 0, 1, 2)):
             if dx == 0 and up == 0: f = Image.open(D + name + ".png").convert("RGBA")
@@ -36,8 +57,8 @@ for name in ("bear-peek", "bear-awake-peek"):
                 f = face.copy()
                 put(f, nose, (dx > 0) - (dx < 0), -(up // 2))
                 put(f, eyes, dx, -up)
-            sheet.paste(f, (col * 96, row * 96))
-    sheet.save(D + name + "-gaze.png")
+            for v, make in VARIANTS.items(): sheets[v].paste(make(f), (col * 96, row * 96))
+    for v, sheet in sheets.items(): sheet.save(D + name + "-gaze" + v + ".png")
 
 face, _, nose = split("bear-peek")
 put(face, nose, 0, 0)

@@ -103,9 +103,9 @@ final class Character {
     private var peekCache: [String: NSImage] = [:]
 
     /// Dock 빼꼼 얼굴: 시선(좌우 -2…2, 위 0…2)·눈 감음. 그림(Assets/make-peek-gaze.py)이 없는 캐릭터는 nil
-    func peekFace(awake: Bool, closed: Bool, gaze: (x: Int, up: Int)) -> NSImage? {
+    func peekFace(awake: Bool, closed: Bool, gaze: (x: Int, up: Int), variant: PeekVariant = .plain) -> NSImage? {
         if closed, !awake { return sheet("peek-blink") }
-        let name = awake ? "awake-peek-gaze" : "peek-gaze", key = "\(name) \(gaze.x) \(gaze.up)"
+        let name = (awake ? "awake-peek-gaze" : "peek-gaze") + variant.rawValue, key = "\(name) \(gaze.x) \(gaze.up)"
         if let i = peekCache[key] { return i }
         guard let cg = sheet(name)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let n = cg.width / 5
@@ -177,6 +177,9 @@ final class Character {
         return img
     }
 }
+
+/// Dock 빼꼼 얼굴의 귀·앞발 상태(그림 이름 뒤에 붙는 말)
+enum PeekVariant: String, CaseIterable { case plain = "", ears = "-ears", pawLeft = "-pawl", pawRight = "-pawr" }
 
 /// 머리 위 효과. `Effects/<이름>.png`가 없으면 SF Symbols로 대신한다.
 enum Effect: String, CaseIterable {

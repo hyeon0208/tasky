@@ -90,7 +90,8 @@ enum TodayList {
         switch kind {
         case .deadline: return "할 일 · 마감 \(when)"
         case .event: return "일정 · \(when)"
-        case .queue: return (queueCategory ?? "할 일") + " · 큐"
+        case .today: return "오늘 할 일"
+        case .queue: return (queueCategory ?? "할 일") + " · 보드"
         }
     }
 }
@@ -240,7 +241,7 @@ final class TodayCard: NSObject {
             return finish(p, top, hint: nil)
         }
         entry.isEnabled = true
-        entry.placeholder = "할 일 적기… \"3시까지\"는 마감, \"3시\"는 일정"
+        entry.placeholder = "오늘 할 일 적기… \"3시까지\"는 마감, \"3시\"는 일정"
 
         // 새 할 일(80): 배지를 누르면 맨 위에 펼침
         if triageOpen, !newItems.isEmpty, !typing {
@@ -294,7 +295,7 @@ final class TodayCard: NSObject {
             }
             if list.nowIndex >= list.rows.count, !list.rows.isEmpty { top.append(NowLine(time: tf.string(from: now), width: Self.inner)) }
         }
-        finish(p, top, hint: typing ? ("칩 Tab = 할 일 ↔ 일정", "⌘↩ 넣기 · Esc 비우기") : nil)
+        finish(p, top, hint: typing ? ("Tab = 오늘 ↔ 보드 · 할 일 ↔ 일정", "⌘↩ 넣기 · Esc 비우기") : nil)
     }
 
     /// 개발 확인용 예시(디자인 78과 같은 내용). `TASKY_SAMPLE_TODAY=1`일 때만, 실제 미리 알림은 읽거나 쓰지 않는다
@@ -397,6 +398,7 @@ final class TodayCard: NSObject {
             switch kind {
             case .event: err = store.add(title: r.title, date: r.date, hasTime: r.hasTime, asEvent: store.canAddEvent)
             case .deadline: err = store.add(title: r.title, date: r.date, hasTime: r.hasTime, asEvent: false)
+            case .today: err = store.add(title: r.title, date: Calendar.current.startOfDay(for: Date()), hasTime: false, asEvent: false)
             case .queue: err = store.add(title: r.title, date: nil, hasTime: false, asEvent: false, list: queueList)
             }
             if let err { failed.append(line); problem = problem ?? err }
@@ -821,15 +823,14 @@ final class EntryBox: NSView, NSTextViewDelegate {
         }
     }
 
-    /// Tab = 지금 줄 할 일 ↔ 일정
+    /// Tab = 지금 줄 오늘 ↔ 보드, 할 일 ↔ 일정
     func toggleCurrentLine() {
         let ns = textView.string as NSString
         let lr = ns.lineRange(for: NSRange(location: min(textView.selectedRange().location, ns.length), length: 0))
         let line = ns.substring(with: lr).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return }
-        let (_, k) = parsed(line)
-        guard k != .queue else { NSSound.beep(); return }
-        overrides[line] = k.toggled
+        let (r, k) = parsed(line)
+        overrides[line] = k.toggled(dated: r.date != nil)
         refresh()
     }
 

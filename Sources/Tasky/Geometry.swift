@@ -185,6 +185,8 @@ enum SelfTest {
             let bear = Character(bundled: "bear")
             check(bear.peekFace(awake: false, closed: false, gaze: (-2, 2))?.size == NSSize(width: 96, height: 96)
                   && bear.peekFace(awake: true, closed: false, gaze: (2, 0)) != nil && bear.peekFace(awake: false, closed: true, gaze: (0, 0)) != nil, "빼꼼 시선 그림")
+            check(PeekVariant.allCases.allSatisfy { v in [true, false].allSatisfy { bear.peekFace(awake: $0, closed: false, gaze: (0, 0), variant: v) != nil } }, "빼꼼 귀·앞발 그림")
+            check(Sprite.emerge.last!.down == 0 && Sprite.hide.last!.down >= 30 && Sprite.perk.last!.variant == .plain && Sprite.tap.last!.variant == .plain, "Dock 모션: 끝나면 제자리")
             check(Sprite.peekAnims(.hop, p: 1).allSatisfy { $0.values.allSatisfy { $0 <= 0 } } && !Sprite.peekAnims(.jumpTwice, p: 1).isEmpty, "빼꼼 움직임: 독 뒤로만 들어갔다 나온다")
             // 이 화면에 독이 있는지: 고정·자동 가리기·옆 독·다른 모니터
             let two = CGRect(x: 1440, y: 200, width: 1920, height: 1080), fixedV = CGRect(x: 0, y: 60, width: 1440, height: 815)
@@ -696,9 +698,13 @@ enum SelfTest {
             check(kind("금요일 마감 보고서") == ("보고서", d(11, 6), .deadline), "입력 분류: 마감 = 마감 할 일")
             check(kind("내일 3시 치과") == ("치과", d(11, 4, 15), .event), "입력 분류: 시각 = 일정")
             check(kind("모레 장보기") == ("장보기", d(11, 5), .event), "입력 분류: 날짜만 = 일정(하루 종일)")
-            check(kind("책 읽기") == ("책 읽기", nil, .queue) && kind("마감 정리하기").2 == .queue, "입력 분류: 날짜 없음 = 큐(마감 말만 있어도)")
+            check(kind("책 읽기") == ("책 읽기", nil, .today) && kind("마감 정리하기").2 == .today, "입력 분류: 날짜 없음 = 오늘 할 일(마감 말만 있어도)")
+            check(kind("오늘 책 읽기") == ("책 읽기", d(11, 3), .today) && kind("오늘 5시 회의").2 == .event && kind("오늘까지 보고서").2 == .deadline, "입력 분류: 시각 없는 오늘 = 오늘 할 일")
+            let written = TaskItem(id: "w", title: "책 읽기", date: d(11, 3), hasTime: false, isEvent: false)
+            check(TodayList.make(items: [written], category: { _ in nil }, now: now, calendar: cal).rows.map(\.id) == ["w"], "투데이뷰에 적은 오늘 할 일은 오늘 칸에 보인다")
             check(kind("11/20 마감").0 == "마감", "입력 분류: 마감만 쓴 제목은 남김")
-            check(EntryKind.deadline.toggled == .event && EntryKind.event.toggled == .deadline && EntryKind.queue.toggled == .queue, "입력 칩 Tab: 할 일 ↔ 일정")
+            check(EntryKind.deadline.toggled(dated: true) == .event && EntryKind.event.toggled(dated: true) == .deadline && EntryKind.today.toggled(dated: true) == .event
+                  && EntryKind.today.toggled(dated: false) == .queue && EntryKind.queue.toggled(dated: false) == .today, "입력 칩 Tab: 할 일 ↔ 일정, 오늘 ↔ 보드")
 
             let m = TaskQueue.workingMark
             check(TaskQueue.setWorking(nil, true) == m && TaskQueue.setWorking("", true) == m && TaskQueue.setWorking("메모", true) == m + "\n메모", "작업 중 켜기: 메모 첫 줄에 넣음")
@@ -777,7 +783,7 @@ enum SelfTest {
             let r = QuickParse.Result(title: "견적서", date: day.addingTimeInterval(86400 * 2 + 15 * 3600), hasTime: true)
             check(TodayList.chip(r, .deadline, queueCategory: nil, calendar: cal) == "할 일 · 마감 12/5 15:00"
                   && TodayList.chip(r, .event, queueCategory: nil, calendar: cal) == "일정 · 12/5 15:00"
-                  && TodayList.chip(QuickParse.Result(title: "은행", date: nil, hasTime: false), .queue, queueCategory: "생활", calendar: cal) == "생활 · 큐",
+                  && TodayList.chip(QuickParse.Result(title: "은행", date: nil, hasTime: false), .queue, queueCategory: "생활", calendar: cal) == "생활 · 보드",
                   "투데이뷰 입력 칩 글")
         }
         // F34 알약 바(7단계): 내용·상태 틴트·경과·머묾

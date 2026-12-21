@@ -13,11 +13,19 @@ enum TaskPriority: Int, CaseIterable {
     var title: String { ["높음", "보통", "낮음"][rawValue] }
 }
 
-/// 입력 한 줄의 종류(plan 3장): "~까지/마감" + 날짜 → 마감 할 일 / 날짜·시각만 → 일정 / 날짜 없음 → 큐
+/// 입력 한 줄의 종류(plan 3장): "~까지/마감" + 날짜 → 마감 할 일 / 날짜·시각만 → 일정 / 날짜 없음·시각 없는 오늘 → 오늘 할 일
+/// (투데이뷰에 적은 것은 투데이뷰에 보이게, 사용자 결정 2026-12-21). 큐(작업 보드)는 Tab으로 고른다
 enum EntryKind: Equatable {
-    case deadline, event, queue
-    /// 칩 Tab: 할 일 ↔ 일정. 날짜가 없으면 바꿀 것이 없다
-    var toggled: EntryKind { self == .deadline ? .event : self == .event ? .deadline : .queue }
+    case deadline, event, today, queue
+    /// 칩 Tab: 날짜 없음 = 오늘 ↔ 보드, 시각 없는 오늘 = 오늘 할 일 ↔ 종일 일정, 그 밖 = 할 일 ↔ 일정
+    func toggled(dated: Bool) -> EntryKind {
+        switch self {
+        case .today: return dated ? .event : .queue
+        case .queue: return .today
+        case .deadline: return .event
+        case .event: return .deadline
+        }
+    }
 }
 
 enum TaskQueue {
@@ -58,10 +66,10 @@ enum TaskQueue {
     /// QuickParse 결과에 종류를 붙인다. 마감이면 제목에서 "까지"·"마감" 말을 뺀다(\"마감\"만 쓴 제목은 남김)
     static func classify(_ text: String, now: Date = Date(), calendar: Calendar = .current) -> (QuickParse.Result, EntryKind) {
         var r = QuickParse.parse(text, now: now, calendar: calendar)
-        guard r.date != nil else { return (r, .queue) }
+        guard let date = r.date else { return (r, .today) }
         let words = r.title.split(separator: " ").map(String.init)
         let deadline = words.contains { $0 == "마감" || $0 == "까지" || $0.hasPrefix("까지") } || text.contains("까지")
-        guard deadline else { return (r, .event) }
+        guard deadline else { return (r, !r.hasTime && calendar.isDate(date, inSameDayAs: now) ? .today : .event) }
         let kept = words.filter { $0 != "까지" && $0 != "마감" && !$0.hasPrefix("까지") }
         if !kept.isEmpty { r.title = kept.joined(separator: " ") }
         return (r, .deadline)

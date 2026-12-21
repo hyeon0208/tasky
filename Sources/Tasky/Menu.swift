@@ -68,6 +68,7 @@ final class MenuList: NSObject {
         let size = Self.size(self.groups)
         let p = FloatingPanel(size: size)
         p.keyable = true   // 숫자 키·Esc를 받으려고 키 창이 된다(앱을 앞으로 가져오지는 않음)
+        p.level = .popUpMenu   // Dock 곰의 창(독 바로 아래 층)보다 위여야 한다. 아래면 겹친 줄의 클릭을 곰의 투명한 창이 가져간다
         p.hasShadow = true
         p.appearance = Theme.current.appearance
         p.contentView = MenuListView(groups: self.groups, size: size) { [weak self] item in self?.pick(item) } onReorder: { [weak self] g in
