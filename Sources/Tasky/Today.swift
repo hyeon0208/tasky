@@ -8,12 +8,8 @@ import EventKit
 struct Glance: Equatable {
     var tasks = 0
     var tasksOn = false
-    /// F26 H1: 머리 위 시계를 칩 줄 끝에 합친다("13:15:51"). 비어 있는지에는 넣지 않는다
-    var clock = ""
     /// "2:00 치과" (오늘 남은 시간 있는 일정 중 가장 가까운 것)
     var next = ""
-    /// F28: 오늘 남은 일정 중 `next` 다음 것 개수(받침대 '외 N')
-    var moreEvents = 0
     var isEmpty: Bool { !showsTasks && next.isEmpty }   // 작업 상태는 칩이 아니라 곰의 유리 배지로(F26 5차)
     /// F26 H2: 0개면 ✓ 칩을 숨긴다(볼 게 없는 칩이 원형 메뉴 칸을 덮지 않게)
     var showsTasks: Bool { tasks > 0 }
@@ -27,70 +23,15 @@ struct Glance: Equatable {
         let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
         let from = now.addingTimeInterval(-300)
         var best: TaskItem?
-        var count = 0
         for i in items where i.isEvent && i.hasTime {
             guard let d = i.date, d >= from, d < end else { continue }
-            count += 1
             if best == nil || d < best!.date! { best = i }
         }
-        g.moreEvents = max(0, count - 1)
         if let e = best, let d = e.date {
             let f = DateFormatter(); f.calendar = calendar; f.timeZone = calendar.timeZone; f.dateFormat = "h:mm"
             g.next = "\(f.string(from: d)) \(e.title)"
         }
         return g
-    }
-}
-
-/// 칩 줄 그리기(알약 안·머리 위 공용)
-enum GlanceChips {
-    static let height: CGFloat = 22
-    private static let clockFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-    private static func font(bold: Bool) -> NSFont { .systemFont(ofSize: 12, weight: bold ? .bold : .semibold) }
-
-    static func width(_ g: Glance) -> CGFloat {
-        var w: CGFloat = 0
-        if g.showsTasks { w += chipWidth("\(g.tasks)", icon: true) + 4 }
-        if !g.next.isEmpty { w += chipWidth(g.next, icon: true) + 4 }
-        if !g.clock.isEmpty { w += 10 + (g.clock as NSString).size(withAttributes: [.font: clockFont]).width + 8 }
-        return max(0, w - 4)
-    }
-
-    private static func chipWidth(_ text: String, icon: Bool) -> CGFloat {
-        let t = min((text as NSString).size(withAttributes: [.font: font(bold: true)]).width, 120)
-        return t + (icon ? 18 : 0) + 14
-    }
-
-    /// `origin`의 왼쪽 아래부터 가로로. dark: 어두운 바탕 위인지
-    static func draw(_ g: Glance, at origin: CGPoint, dark: Bool) {
-        var x = origin.x
-        let y = origin.y
-        let chipBG = dark ? NSColor(white: 1, alpha: 0.14) : NSColor(white: 0, alpha: 0.06)
-        let text = dark ? NSColor.white : NSColor(white: 0.1, alpha: 1)
-        let accent = dark ? NSColor(red: 0.45, green: 0.68, blue: 1, alpha: 1) : NSColor(red: 0.12, green: 0.39, blue: 0.92, alpha: 1)
-        func chip(_ s: String, symbol: String, color: NSColor, bold: Bool) {
-            let w = chipWidth(s, icon: true)
-            let r = CGRect(x: x, y: y, width: w, height: height)
-            chipBG.setFill()
-            NSBezierPath(roundedRect: r, xRadius: height / 2, yRadius: height / 2).fill()
-            if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .bold).applying(.init(paletteColors: [color]))) {
-                img.draw(in: CGRect(x: x + 7, y: y + (height - 13) / 2, width: 13, height: 13))
-            }
-            let para = NSMutableParagraphStyle(); para.lineBreakMode = .byTruncatingTail
-            NSAttributedString(string: s, attributes: [.font: font(bold: bold), .foregroundColor: color == text ? text : color, .paragraphStyle: para])
-                .draw(in: CGRect(x: x + 24, y: y + 3, width: w - 30, height: height - 4))
-            x += w + 4
-        }
-        if g.showsTasks { chip("\(g.tasks)", symbol: "checkmark.square", color: accent, bold: true) }
-        if !g.next.isEmpty { chip(g.next, symbol: "calendar", color: text, bold: false) }
-        if !g.clock.isEmpty {
-            x += 2
-            text.withAlphaComponent(0.3).setFill()
-            NSBezierPath(rect: CGRect(x: x, y: y + 5, width: 1, height: height - 10)).fill()
-            NSAttributedString(string: g.clock, attributes: [.font: clockFont, .foregroundColor: text])
-                .draw(at: CGPoint(x: x + 8, y: y + 3))
-        }
     }
 }
 
@@ -139,6 +80,7 @@ enum TodayList {
     static func overdue(_ items: [TaskItem], now: Date, calendar: Calendar = .current) -> [TaskItem] {
         let start = calendar.startOfDay(for: now)
         return items.filter { !$0.isEvent && !$0.done && !$0.working && ($0.date ?? .distantFuture) < start }
+            .sorted { $0.date! > $1.date! }   // 자리가 모자라면 최근 것부터 가져온다
     }
 
     /// 입력 한 줄의 칩 글: "할 일 · 마감 12/5 15:00" · "일정 · 12/5 15:00" · "생활 · 큐"
@@ -184,7 +126,7 @@ final class TodayCard: NSObject {
     /// F34: 자리마다 여는 자리를 정하는 계산(nil이면 예전 규칙)
     private var placer: ((CGSize) -> CGRect?)?
 
-    func open(near anchor: @escaping () -> CGRect, in v: CGRect, below: Bool, parent: NSWindow?, growFrom: CGRect? = nil,
+    func open(near anchor: @escaping () -> CGRect, in v: CGRect, below: Bool, parent: NSWindow?,
               placer: ((CGSize) -> CGRect?)? = nil) {
         close()
         self.placer = placer

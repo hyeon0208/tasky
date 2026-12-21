@@ -28,7 +28,7 @@ final class FocusSession {
     /// 끝까지 갔을 때(그만두기 아님)
     var onFinish: () -> Void = {}
 
-    func toggle() { isOn ? stop() : start() }
+    func toggle() { FirstUse.mark(.focus); isOn ? stop() : start() }
 
     func start() {
         end = Date().addingTimeInterval(Double(Self.minutes * 60))

@@ -66,13 +66,12 @@ final class PetView: NSView {
     }
 
     /// F20 빼꼼 아일랜드: 붙었을 때 펫 창이 되는 알약의 내용. nil이면 보통 펫.
-    /// F34 알약 바: 내용(PillInfo), 펼침, 좌·우 짧은 알약, 테마, 알림 테두리
+    /// F34 알약 바: 내용(PillInfo), 펼침, 좌·우 짧은 알약, 테마
     struct Island: Equatable {
         var info = PillInfo()
         var expanded = false
         var short = false
         var dark = true
-        var border: NSColor?
     }
     var island: Island? {
         didSet {
@@ -96,14 +95,6 @@ final class PetView: NSView {
     }
 
 
-    /// 내 차례 구슬 쪽으로 몸을 살짝 기울인다(-1 왼쪽 … 1 오른쪽, 0 똑바로). 동작 줄이기면 기울이지 않는다.
-    func lean(_ toward: CGFloat) {
-        let angle = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : -toward * 6 * .pi / 180
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.3)
-        bodyLayer.setValue(angle, forKeyPath: "transform.rotation.z")
-        CATransaction.commit()
-    }
     /// 싱잉볼 쉼(F6): 호흡 애니메이션과 몸에 겹쳐 그린 작은 그릇
     var breathing = false { didSet { if breathing != oldValue { updateBreathing() } } }
     var holdingBowl = false { didSet { needsDisplay = true } }
@@ -132,9 +123,6 @@ final class PetView: NSView {
         layer.add(a, forKey: "breath")
     }
 
-    /// 몸 안의 콩알(작업 상태 색). 최대 5개.
-    var beans: [NSColor] = [] { didSet { needsDisplay = true } }
-    /// F26 5차: AI 작업 유리 배지(곰 오른쪽 아래 발치). nil이면 숨김. 알약일 때는 알약이 점으로 보여 준다
     /// 펫마다 다른 몸 색: 민트·살구·라일락·크림
     var bodyColor = PetView.defaultColors[0] { didSet { needsDisplay = true } }
     static let defaultColors: [NSColor] = [
@@ -222,7 +210,6 @@ final class PetView: NSView {
             pill.fill()
         }
         PillDraw.draw(i.info, in: bounds, icon: iconRect, expanded: i.expanded, short: i.short, mirrored: mirrored, dark: i.dark)
-        if let b = i.border { b.setStroke(); pill.lineWidth = 2; pill.stroke() }
     }
 
     // MARK: 캐릭터 (F11)
@@ -386,7 +373,7 @@ extension PetView {
         guard character?.resolve(r.pose) != nil else {
             switch s {
             case .briefing: waveHand()
-            case .pet, .converted, .jobDone, .jobWaiting, .jobFailed: wiggle()
+            case .pet, .converted, .jobDone, .jobWaiting: wiggle()
             default: break
             }
             if r.seconds == 0 { base = s }
@@ -471,6 +458,13 @@ extension PetView {
         }
         scheduleBlink()
         scheduleLook()
+    }
+
+    /// 들여보낼 때: 반복 작업을 모두 멈춘다(남으면 앱이 꺼질 때까지 돈다)
+    func stopTimers() {
+        transientWork?.cancel()
+        [blinkTimer, lookTimer, walkTimer].forEach { $0?.invalidate() }
+        blinkTimer = nil; lookTimer = nil; walkTimer = nil
     }
 
     /// F34 시선: 쉬는 동안 커서가 몸 옆으로 멀리 가면 그쪽을 보는 그림(그림이 있을 때만)

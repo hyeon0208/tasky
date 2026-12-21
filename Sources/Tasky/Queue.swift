@@ -45,6 +45,11 @@ enum TaskQueue {
 
     private static func firstLine(_ s: String) -> Substring { s.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? "" }
 
+    /// 지금 작업 중 수. 저장 뒤 다시 읽기는 조금 늦게 오므로 읽어 둔 값이 아니라 메모를 센다(연달아 꺼내면 한도를 넘겼다)
+    static func workingCount(_ items: [TaskItem]) -> Int {
+        items.filter { i in (i.ref as? EKReminder).map { isWorking($0.notes) } ?? i.working }.count
+    }
+
     /// 작업 중으로 하나 더 꺼낼 수 있는지
     static func canStart(working: Int) -> Bool { working < limit }
 
@@ -149,16 +154,23 @@ extension TaskStore {
     }
 
     /// 없는 기본 목록을 기본 계정(새 미리 알림이 가는 곳)에 만들고 카테고리로 잇는다. **사용자 확인 뒤에만 부른다**(아이폰에도 생김)
-    func createDefaultCategories() -> String? {
+    func createDefaultCategories() -> String? { addCategories(missingDefaultCategories) }
+
+    /// 이름마다 목록을 카테고리로 잇는다. 같은 이름 목록이 있으면 그것을, 없으면 새로 만든다. **사용자가 고르거나 적었을 때만 부른다**
+    func addCategories(_ names: [String]) -> String? {
         guard canAddReminder, let source = store.defaultCalendarForNewReminders()?.source else { return "미리 알림 권한이 필요해요." }
         var ids = categoryIDs
-        for name in missingDefaultCategories {
+        defer { categoryIDs = ids }   // 중간에 실패해도 만든 목록은 잇는다
+        for name in names {
+            if let have = store.calendars(for: .reminder).first(where: { $0.title == name && $0.allowsContentModifications }) {
+                if !ids.contains(have.calendarIdentifier) { ids.append(have.calendarIdentifier) }
+                continue
+            }
             let c = EKCalendar(for: .reminder, eventStore: store)
             c.title = name; c.source = source
             do { try store.saveCalendar(c, commit: true); ids.append(c.calendarIdentifier) }
             catch { NSLog("Tasky 목록 만들기 실패: \(error)"); return "목록을 만들지 못했어요: \(error.localizedDescription)" }
         }
-        categoryIDs = ids
         return nil
     }
 
@@ -167,7 +179,7 @@ extension TaskStore {
     /// 작업 중 켜기·끄기. 8개가 차면 켜지 않고 이유를 돌려준다
     func setWorking(_ item: TaskItem, _ on: Bool) -> String? {
         guard let r = item.ref as? EKReminder, r.calendar.allowsContentModifications else { return "이 할 일은 고칠 수 없어요." }
-        if on, !item.working, !TaskQueue.canStart(working: working.count) { return "작업 중은 \(TaskQueue.limit)개까지예요. 하나를 끝내거나 내려놓아 주세요." }
+        if on, !item.working, !TaskQueue.canStart(working: TaskQueue.workingCount(items)) { return "작업 중은 \(TaskQueue.limit)개까지예요. 하나를 끝내거나 내려놓아 주세요." }
         r.notes = TaskQueue.setWorking(r.notes, on)
         return save(r)
     }

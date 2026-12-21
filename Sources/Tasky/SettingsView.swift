@@ -29,10 +29,22 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     /// 다음에 열 탭을 정한다(메뉴 '캐릭터 바꾸기…')
     static func openNext(_ id: String) { lastTab = id }
+    /// 이미 열려 있으면 `openNext`로 정한 탭으로 옮긴다
+    func showNext() {
+        if let i = tabs.firstIndex(where: { $0.id == Self.lastTab }), i != table.selectedRow { select(i) }
+    }
+    /// 보이는 내용의 높이가 바뀌었을 때(목록이 늘거나 줄 때) 스크롤 칸을 다시 맞춘다
+    static func refit(_ v: NSView) {
+        guard let scroll = v.enclosingScrollView, let doc = scroll.documentView, let content = doc.subviews.first else { return }
+        let fit = content.fittingSize.height
+        content.frame.size.height = fit
+        doc.frame.size.height = max(fit, scroll.contentSize.height)
+    }
     private let openBoard: () -> Void
 
     init(tabs: [SettingsTab], openBoard: @escaping () -> Void) {
         self.openBoard = openBoard
+        let want = Self.lastTab   // 표를 채우면 첫 줄이 저절로 골라지며 lastTab이 바뀌므로 먼저 읽어 둔다
         self.tabs = tabs
         super.init(frame: CGRect(origin: .zero, size: Self.size))
         // F26 I: 맨 위 '처음' = 기능 카드(누르면 그 탭으로). 개발자·정보는 카드에 넣지 않는다
@@ -73,7 +85,7 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.autohidesScrollers = true
         addSubview(scroll)
         table.reloadData()
-        select(tabs.firstIndex { $0.id == Self.lastTab } ?? 0)
+        select(self.tabs.firstIndex { $0.id == want } ?? 0)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -119,7 +131,7 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     static let blurb: [String: String] = [
-        "general": "보이는 방식·곰 누르기·시계", "pet": "고르기·크기·정보 보기·테마", "board": "카테고리별로 쌓아 두고 꺼내 쓰기",
+        "general": "보이는 방식·곰 누르기", "pet": "고르기·크기·정보 보기·테마", "board": "카테고리별로 쌓아 두고 꺼내 쓰기",
         "keyboard": "한영 전환 키", "clipboard": "복사한 것 다시 쓰기", "snap": "창을 반·4분의 1로",
         "capture": "영역·창 찍기, 글자 인식", "tasks": "미리 알림·캘린더, 빠른 실행", "awake": "정한 시간 동안 깨어 있기",
     ]
@@ -375,43 +387,6 @@ final class KeyTestField: NSStackView {
         let korean = InputSources.currentIsKorean
         let caps = NSEvent.modifierFlags.contains(.capsLock)
         badge.stringValue = (korean ? "가" : "A") + (caps ? "⇪" : "")
-    }
-}
-
-/// F27 받침대(알림 디스플레이) 보이기 방식(모든 펫 공통, 기본: 갖다대면)
-enum ClockMode: String, CaseIterable {
-    case always, hover, off
-    static let changed = Notification.Name("taskyClockModeChanged")
-    var title: String {
-        switch self {
-        case .always: "항상"
-        case .hover: "갖다대면"
-        case .off: "안 봄"
-        }
-    }
-    static var current: ClockMode {
-        get { ClockMode(rawValue: UserDefaults.standard.string(forKey: "standMode") ?? "") ?? .hover }
-        set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: "standMode")
-            NotificationCenter.default.post(name: changed, object: nil)
-        }
-    }
-    /// 24시간제(기본 꺼짐), 초 보이기(기본 켜짐)
-    static var hour24: Bool {
-        get { UserDefaults.standard.bool(forKey: "clock24") }
-        set { UserDefaults.standard.set(newValue, forKey: "clock24"); NotificationCenter.default.post(name: changed, object: nil) }
-    }
-    static var showSeconds: Bool {
-        get { UserDefaults.standard.object(forKey: "clockSeconds") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "clockSeconds"); NotificationCenter.default.post(name: changed, object: nil) }
-    }
-    /// "오후 3:07:09" · 24시간제면 "15:07:09" · 초를 끄면 초 없이
-    static func text(_ d: Date, hour24: Bool = ClockMode.hour24, seconds: Bool = ClockMode.showSeconds, calendar: Calendar = .current) -> String {
-        let c = calendar.dateComponents([.hour, .minute, .second], from: d)
-        let h = c.hour ?? 0, m = c.minute ?? 0, s = c.second ?? 0
-        let sec = seconds ? String(format: ":%02d", s) : ""
-        if hour24 { return String(format: "%02d:%02d", h, m) + sec }
-        return String(format: "%@ %d:%02d", h < 12 ? "오전" : "오후", h % 12 == 0 ? 12 : h % 12, m) + sec
     }
 }
 

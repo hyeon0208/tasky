@@ -67,15 +67,17 @@ enum HookCleanup {
         root["hooks"] = hooks.isEmpty ? nil : hooks
 
         let fm = FileManager.default
-        let permissions = (try? fm.attributesOfItem(atPath: tool.file.path)[.posixPermissions] as? Int) ?? 0o600
+        // 설정 파일이 링크(dotfiles)면 링크는 두고 가리키는 파일을 고친다. 백업도 링크가 아니라 내용을 복사한다
+        let file = tool.file.resolvingSymlinksInPath()
+        let permissions = (try? fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int) ?? 0o600
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
         let backup = tool.file.appendingPathExtension("tasky-backup-\(stamp)-\(UUID().uuidString.prefix(4))")
-        try fm.copyItem(at: tool.file, to: backup)
+        try fm.copyItem(at: file, to: backup)
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: tool.file, options: .atomic)
+        try data.write(to: file, options: .atomic)
         // 원래 권한 유지 (설정 파일에 토큰 등이 있을 수 있다)
-        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: tool.file.path)
+        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: file.path)
     }
 
     /// 실행할 때마다: 남은 훅이 있으면 뺀다(없으면 아무것도 안 함)

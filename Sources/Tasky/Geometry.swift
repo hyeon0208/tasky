@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 
 /// F34 자리: 캐릭터가 붙는 곳(GLOSSARY). free = 바탕화면 펫(펫 모드).
 /// dock = macOS 독 뒤에서 빼꼼, menuBar = 메뉴 막대 바로 아래에 매달림, top·left·right = 모니터 가장자리 알약.
@@ -24,10 +25,16 @@ struct DockInfo: Equatable {
     var autohide = false
     var bottom = true
     var tile: CGFloat = 48
-    /// 독이 지금 화면에 올라와 있는지(자동 가리기일 때만 의미 있음)
-    var shown = true
+    /// 자동 가리기일 때 독이 올라와 있는 화면(모니터가 여러 대면 그중 하나). nil = 숨음
+    var shownOn: CGRect?
     /// shortcut: 독 막대 높이 = 아이콘 + 위아래 여백 16pt로 어림, 실제와 몇 pt 다를 수 있다. 자동 가리기가 아니면 visibleFrame으로 정확히 잰다
     var height: CGFloat { tile + 16 }
+    /// 이 화면 아래 끝에 지금 독이 없는지: 자동 가리기로 숨었거나, 독이 옆이나 다른 모니터에 있음. 그러면 곰은 화면 아래 끝에서 빼꼼한다
+    func absent(full: CGRect, visible v: CGRect) -> Bool {
+        guard bottom else { return true }
+        guard autohide else { return v.minY <= full.minY }
+        return !(shownOn.map { full.contains(CGPoint(x: $0.midX, y: $0.midY)) } ?? false)
+    }
     static func read() -> DockInfo {
         let d = UserDefaults(suiteName: "com.apple.dock")
         var i = DockInfo()
@@ -161,6 +168,12 @@ enum SelfTest {
             let out = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: false, out: 1, body: body)
             check(out.minY > up.minY, "Dock 호버: 더 올라옴")
             check(DockInfo(tile: 41).height == 57, "독 높이 어림")
+            // 이 화면에 독이 있는지: 고정·자동 가리기·옆 독·다른 모니터
+            let two = CGRect(x: 1440, y: 200, width: 1920, height: 1080), fixedV = CGRect(x: 0, y: 60, width: 1440, height: 815)
+            check(!DockInfo().absent(full: full, visible: fixedV) && DockInfo().absent(full: two, visible: two), "독: 고정이면 독이 있는 모니터에서만")
+            check(DockInfo(autohide: true).absent(full: full, visible: full)
+                  && !DockInfo(autohide: true, shownOn: full).absent(full: full, visible: full) && DockInfo(autohide: true, shownOn: full).absent(full: two, visible: two), "독: 자동 가리기면 올라온 모니터에서만")
+            check(DockInfo(bottom: false).absent(full: full, visible: full), "독: 옆 독이면 아래 끝에는 없음")
             let pk = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: false, peek: true, body: body)
             check(abs(pk.minY + 0.1 * 96 - 60) < 0.01, "빼꼼 그림: 앞발(몸 아래)이 독 윗선에")
             let pkh = Geometry.dockFrame(size: sq, x: 700, full: full, dockTop: 60, hidden: true, peek: true, body: body)
@@ -180,6 +193,17 @@ enum SelfTest {
             try? HookCleanup.remove(.claude)
             let again = ((try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []).filter { $0.contains("tasky-backup") }
             check(again.count == 1, "뺄 훅이 없으면 파일·백업을 건드리지 않음")
+            // 설정 파일이 링크(dotfiles)면 링크를 지키고, 백업에는 바꾸기 전 내용이 남는다
+            let fm = FileManager.default, codex = HookCleanup.Tool.codex.file, real = URL(fileURLWithPath: home).appendingPathComponent("dotfiles-hooks.json")
+            try? fm.createDirectory(at: codex.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"/x/Tasky\" --hook codex"},{"type":"command","command":"other"}]}]}}"#.utf8).write(to: real)
+            try? fm.createSymbolicLink(at: codex, withDestinationURL: real)
+            try? HookCleanup.remove(.codex)
+            let kept = (try? String(contentsOf: real, encoding: .utf8)) ?? ""
+            let old = ((try? fm.contentsOfDirectory(at: codex.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []).first { $0.lastPathComponent.contains("tasky-backup") }
+            let oldText = old.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+            check((try? fm.destinationOfSymbolicLink(atPath: codex.path)) != nil && kept.contains("other") && !kept.contains("--hook") && oldText.contains("--hook"), "링크인 설정 파일: 링크 유지, 원본 고침, 백업은 옛 내용")
+            try? fm.removeItem(at: codex.deletingLastPathComponent()); try? fm.removeItem(at: real)
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: home).appendingPathComponent(".claude"))
             // 지우지 못한 훅이 남아도 도구가 깨지지 않게 --hook은 바로 0으로 끝난다
             let p = Process()
@@ -255,17 +279,32 @@ enum SelfTest {
         check(Character(name: "nothing", base: home) == nil, "없는 캐릭터")
         try? FileManager.default.removeItem(at: home)
 
+        // 들여보낸 펫의 반복 작업이 남지 않는다
+        do {
+            func timers() -> Int { Ticker.live.reduce(0) { $0 + $1.count } }
+            let before = timers(), pet = PetView(frame: CGRect(x: 0, y: 0, width: 96, height: 96))
+            pet.character = Character(bundled: "bear")
+            let running = timers()
+            pet.stopTimers()
+            check(running > before && timers() == before, "펫 들여보내기: 타이머 모두 멈춤 \(before)→\(running)→\(timers())")
+        }
+
+        // 설정은 정한 탭(마지막 탭·'캐릭터 바꾸기…')으로 열린다. 늘 '처음'이 열리던 것(2026-12-21)
+        do {
+            let d = UserDefaults.standard, saved = d.object(forKey: "settingsTab")
+            for id in ["general", "tasks", "about"] {
+                SettingsTabs.openNext(id)
+                _ = SettingsTabs(tabs: ["general", "pet", "tasks", "about"].map { SettingsTab(id: $0, title: $0, symbol: "gear", content: NSView()) }) {}
+                check(d.string(forKey: "settingsTab") == id, "설정 열 탭: \(id) → \(d.string(forKey: "settingsTab") ?? "-")")
+            }
+            d.set(saved, forKey: "settingsTab")
+        }
+
         // F11 반응 표와 판정
         let held: Set<Situation> = [.idle, .sleepy, .drag, .fileNear, .converting, .rest, .walk]
         check(Situation.allCases.allSatisfy { (Reaction.of($0).seconds == 0) == held.contains($0) }, "바탕 상황만 계속, 나머지는 잠깐")
         check(Reaction.of(.jobDone).pose == .jump && Reaction.of(.jobWaiting).effect == .exclaim && Reaction.of(.sleepy).effect == .zz, "상황 표")
-        var pk = PokeCounter()
         let t0 = Date(timeIntervalSince1970: 1000)
-        check((0..<4).map { pk.poke(at: t0.addingTimeInterval(Double($0) * 0.5)) } == [false, false, false, false], "4번은 괜찮음")
-        check(pk.poke(at: t0.addingTimeInterval(2)), "3초 안 5번이면 삐침")
-        check(!pk.poke(at: t0.addingTimeInterval(2.1)) && pk.times.count == 1, "삐친 뒤 처음부터")
-        var pk2 = PokeCounter()
-        check(![0, 1, 2, 3, 4].map { pk2.poke(at: t0.addingTimeInterval(Double($0) * 0.8)) }.contains(true), "3초를 넘겨 5번은 삐치지 않음")
         check(!Interaction.isSleepy(last: t0, now: t0.addingTimeInterval(299)) && Interaction.isSleepy(last: t0, now: t0.addingTimeInterval(300)), "5분이면 졸기")
         let sq = CGSize(width: 120, height: 120)
         let g = Interaction.glide(from: CGPoint(x: 1300, y: 10), velocity: CGVector(dx: 5000, dy: -5000), size: sq, in: v)
@@ -339,11 +378,6 @@ enum SelfTest {
               "연타: 바로 전에 고른 쪽 기준으로 뒤집기")
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
-        let noon = Date(timeIntervalSince1970: 3 * 3600 + 7 * 60 + 9)   // 서울 12:07:09
-        check(ClockMode.text(noon, hour24: false, seconds: true, calendar: cal) == "오후 12:07:09"
-              && ClockMode.text(noon.addingTimeInterval(-12 * 3600), hour24: false, seconds: true, calendar: cal) == "오전 12:07:09", "시계 글자(정오·자정)")
-        check(ClockMode.text(noon.addingTimeInterval(3 * 3600), hour24: true, seconds: true, calendar: cal) == "15:07:09"
-              && ClockMode.text(noon, hour24: true, seconds: false, calendar: cal) == "12:07", "시계 24시간제·초 끄기")
         // F16 클립보드
         var ch = ClipHistory(limit: 2)
         ch.insert(ClipItem(kind: .text, text: "하나"))
@@ -613,13 +647,32 @@ enum SelfTest {
             check(TaskLogic.nudgeDue(remaining: 2, last: at(-60), now: at(0), minutes: 60) && !TaskLogic.nudgeDue(remaining: 2, last: at(-59), now: at(0), minutes: 60), "할 일 알림: N분마다")
             check(!TaskLogic.nudgeDue(remaining: 0, last: at(-600), now: at(0), minutes: 60) && !TaskLogic.nudgeDue(remaining: 3, last: at(-600), now: at(0), minutes: 0), "할 일 알림: 남은 게 없거나 끄면 없음")
             let d = UserDefaults.standard
-            let saved = (d.object(forKey: "eventDays"), d.object(forKey: "nudgeMinutes"))
-            d.removeObject(forKey: "eventDays"); d.removeObject(forKey: "nudgeMinutes")
-            check(TaskStore.eventDays == 7 && TaskStore.nudgeMinutes == 60, "설정 기본값: 일정 7일 · 할 일 60분")
-            d.set(saved.0, forKey: "eventDays"); d.set(saved.1, forKey: "nudgeMinutes")
-            let far = TaskItem(id: "f", title: "여행", date: start.addingTimeInterval(86400 * 8), hasTime: true, isEvent: true)
-            check(TaskLogic.upcomingEvents([ev, far], now: at(-30), days: 7).map(\.id) == ["e"] && TaskLogic.upcomingEvents([ev], now: at(10), days: 7).isEmpty, "오늘 카드 일정: 기간 안·지난 것 제외")
+            let saved = d.object(forKey: "nudgeMinutes")
+            d.removeObject(forKey: "nudgeMinutes")
+            check(TaskStore.nudgeMinutes == 60, "설정 기본값: 할 일 60분")
+            d.set(saved, forKey: "nudgeMinutes")
             check(TaskAlertPanel.texts(.nudge([ev, ev]), now: at(-5)).lead == "남은 할 일 2개", "알림 패널: 남은 할 일 문구")
+            // F34 집중 중 알림은 모았다 보낸다
+            check(TaskLogic.eventLead(start: start, now: at(12)) == "12분 전에 시작했어요", "일정 알림 윗줄: 늦게 보낼 때")
+            func kinds(_ l: [TaskNotice]) -> [String] {
+                l.map { switch $0 { case .event(let i, let m): "일정\(i.id)\(m)"; case .todo(let i): "할일\(i.id)"; case .nudge(let l): "남은\(l.count)" } }
+            }
+            let held = [TaskNotice.event(ev, minutes: 60), .nudge([todo]), .todo(todo), .event(ev, minutes: 0), .nudge([todo, todo])].reduce([]) { TaskAlerts.hold($0, $1) }
+            check(kinds(held) == ["할일e", "일정e0", "남은2"], "집중 중 알림: 같은 일정·남은 할 일은 마지막 것만 \(kinds(held))")
+            var other = todo; other.id = "x"
+            check(TaskAlerts.fresh(.todo(todo), ids: []) == nil && TaskAlerts.fresh(.nudge([todo]), ids: ["x"]) == nil
+                  && TaskAlerts.fresh(.nudge([todo, other]), ids: ["x"]).map { kinds([$0]) } == ["남은1"], "집중 뒤 알림: 그 사이 끝낸 것은 뺌")
+            // 일정 길이: 종일 하루짜리가 이틀로 저장되던 것(2026-12-21 검토)
+            var kst = Calendar(identifier: .gregorian); kst.timeZone = TimeZone(identifier: "Asia/Seoul")!
+            func kd(_ day: Int, _ h: Int = 0, _ m: Int = 0, _ s: Int = 0) -> Date { kst.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h, minute: m, second: s))! }
+            check(TaskLogic.eventEnd(start: kd(22), hasTime: false, calendar: kst) == kd(22), "종일 일정: 하루짜리는 그날 안에서 끝남")
+            check(TaskLogic.eventEnd(start: kd(25), hasTime: false, old: (kd(22), kd(24, 23, 59, 59), true), calendar: kst) == kd(27), "종일 일정 고치기: 사흘짜리는 사흘 그대로")
+            check(TaskLogic.eventEnd(start: kd(22, 15), hasTime: true, calendar: kst) == kd(22, 16)
+                  && TaskLogic.eventEnd(start: kd(23, 9), hasTime: true, old: (kd(22, 15), kd(22, 17), false), calendar: kst) == kd(23, 11)
+                  && TaskLogic.eventEnd(start: kd(22, 15), hasTime: true, old: (kd(22), kd(22, 23, 59, 59), true), calendar: kst) == kd(22, 16), "시간 일정: 새것 1시간, 고치면 길이 유지, 종일에서 바꾸면 1시간")
+            let day = EKEvent(eventStore: TaskStore.shared.store), today = Calendar.current.startOfDay(for: Date())   // 저장하지 않는다
+            day.isAllDay = true; day.startDate = today; day.endDate = TaskLogic.eventEnd(start: today, hasTime: false)
+            check(Calendar.current.isDate(day.endDate, inSameDayAs: today), "종일 일정: EventKit에서도 하루짜리 \(day.endDate as Any)")
         }
         // F34 작업 큐(6단계): 입력 분류·작업 중 표시·8개 한도·우선순위·새 할 일·순서·추천
         do {
@@ -641,6 +694,11 @@ enum SelfTest {
             check(TaskQueue.setWorking(m + "\n메모\n둘째", false) == "메모\n둘째" && TaskQueue.setWorking(m, false) == nil && TaskQueue.setWorking(m + "\n", false) == nil, "작업 중 끄기: 첫 줄만 빼고 나머지 그대로")
             check(TaskQueue.setWorking("메모", false) == "메모" && TaskQueue.setWorking(m + "\n메모", true) == m + "\n메모", "작업 중: 이미 그 상태면 메모를 건드리지 않음")
             check(TaskQueue.canStart(working: 7) && !TaskQueue.canStart(working: 8), "작업 중 8개 한도")
+            // 연달아 꺼낼 때(어제 못 끝낸 일 가져오기): 다시 읽기 전에도 방금 바꾼 것을 센다. 저장하지 않는다
+            let refs = (0..<10).map { _ in EKReminder(eventStore: TaskStore.shared.store) }
+            let snap = refs.enumerated().map { TaskItem(id: "\($0)", title: "", date: nil, hasTime: false, isEvent: false, ref: $1) }
+            for r in refs where TaskQueue.canStart(working: TaskQueue.workingCount(snap)) { r.notes = TaskQueue.setWorking(r.notes, true) }
+            check(refs.filter { TaskQueue.isWorking($0.notes) }.count == 8 && snap.allSatisfy { !$0.working }, "작업 중 한도: 연달아 꺼내도 8개")
             check([0, 1, 4, 5, 6, 9].map { TaskPriority(ek: $0) } == [.normal, .high, .high, .normal, .low, .low] && TaskPriority.allCases.map(\.ek) == [1, 5, 9], "우선순위 매핑(0 = 보통)")
 
             func q(_ id: String, _ list: String?, _ p: TaskPriority = .normal, date: Date? = nil, working: Bool = false) -> TaskItem {
@@ -703,6 +761,7 @@ enum SelfTest {
                   "투데이뷰 오른쪽 글·카테고리")
             check(TodayList.make(items: [ev("a", 9)], category: cat, now: now, calendar: cal).nowIndex == 1, "투데이뷰 지금 선: 다 지났으면 맨 끝")
             check(TodayList.overdue(items, now: now, calendar: cal).map(\.id) == ["어제것"], "투데이뷰 어제 못 끝낸 일")
+            check(TodayList.overdue([task("오래된", -50), task("어제", -5)], now: now, calendar: cal).map(\.id) == ["어제", "오래된"], "투데이뷰 가져오기: 최근 것부터")
             let r = QuickParse.Result(title: "견적서", date: day.addingTimeInterval(86400 * 2 + 15 * 3600), hasTime: true)
             check(TodayList.chip(r, .deadline, queueCategory: nil, calendar: cal) == "할 일 · 마감 12/5 15:00"
                   && TodayList.chip(r, .event, queueCategory: nil, calendar: cal) == "일정 · 12/5 15:00"
@@ -738,11 +797,6 @@ enum SelfTest {
             check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.4), inside: true, dwell: 0.8), "알약 머묾: 지연 0.8초면 0.4초에 안 펼침")
             check(InfoMode.always.shows(hovered: false) && InfoMode.hover.shows(hovered: true) && !InfoMode.hover.shows(hovered: false)
                   && !InfoMode.never.shows(hovered: true), "정보 보기: 항상·갖다대면·안 봄")
-        }
-        // 메뉴 아이콘
-        do {
-            check(ClockMode.allCases.map(\.title) == ["항상", "갖다대면", "안 봄"], "받침대 보기 3가지")
-            check(["today", "quick", "drawer", "capture", "awake", "settings"].allSatisfy { Resources.bundle?.image(forResource: "ring-\($0)")?.size == CGSize(width: 24, height: 24) }, "원형 메뉴: 둥근 선 아이콘 6개(24pt SVG)")
         }
         // F27 변환 칸
         do {
@@ -861,9 +915,6 @@ enum SelfTest {
             check(g.next == "2:00 치과", "칩: 다음 일정은 오늘 가장 가까운 것 \(g.next)")
             check(Glance.make(items: [], now: now, calendar: cal).isEmpty, "칩: 없으면 비어 있음")
             check(Glance.make(items: [], tasksOn: true, now: now, calendar: cal).isEmpty, "칩: 할 일 0개면 칩 없음(H2)")
-            var withClock = Glance(); withClock.tasks = 1
-            let w0 = GlanceChips.width(withClock); withClock.clock = "13:15:51"
-            check(GlanceChips.width(withClock) > w0 && Glance(clock: "1:00").isEmpty, "칩: 시계를 합치면 길어지고, 시계만으로는 비어 있음(H1)")
             // F26 빠른 실행 후보
             let qa = QuickRun.candidates("내일 3시 치과", tasks: [], clips: [], now: now, calendar: cal)
             if case let .add(t, d, hasTime)? = qa.first?.kind { check(t == "치과" && hasTime && d != nil, "빠른 실행: 날짜 → 일정 추가 먼저") } else { check(false, "빠른 실행: 날짜 → 일정 추가 먼저 \(qa.first?.title ?? "")") }

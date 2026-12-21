@@ -37,7 +37,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.character = Character(bundled: characterName)
     }
     /// 다른 펫들(펫끼리 반응용)
-    var neighbors: () -> [PetController] = { [] }
+    private let neighbors: () -> [PetController]
     var frame: CGRect { pet.frame }
     /// 화면에서 몸이 차지하는 사각형(캐릭터 둘레의 투명한 부분 제외)
     private var bodyFrame: CGRect {
@@ -62,8 +62,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private let initialColor: Int
     private let pet: FloatingPanel
     private let petView: PetView
-    private var outsideClickMonitor: Any?
-    private var dragEndTimer: Timer?
     private var bubble: FloatingPanel?
 
     private var drawer: FloatingPanel?
@@ -78,8 +76,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private var convertingCount = 0
 
     /// `index`는 몇 번째 펫인지. 색과, 처음 놓일 자리를 조금씩 비키는 데 쓴다.
-    init(id: String, index: Int) {
+    /// `neighbors`는 만들 때부터 받는다(자리를 잡을 때 다른 펫이 Dock에 있는지 봐야 독 감시를 끄지 않는다)
+    init(id: String, index: Int, neighbors: @escaping () -> [PetController]) {
         self.id = id
+        self.neighbors = neighbors
         initialColor = index
         pet = FloatingPanel(size: CGSize(width: 120, height: 84))
         petView = PetView(frame: CGRect(origin: .zero, size: CGSize(width: 120, height: 84)))
@@ -170,9 +170,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     private func place(animated: Bool, out: CGFloat = 0) {
+        // 독 상태부터 읽고 자리를 계산한다(거꾸로 하면 켤 때 숨은 독 높이에 곰이 떠 있다)
+        DockWatch.setNeeded(neighbors().contains { $0.spot == .dock } || spot == .dock)
+        let noDock = DockWatch.absent(on: screen)
         var f: CGRect
         if spot.hasPill {   // F20: 위·좌·우 가장자리면 펫 창이 알약이 된다. 호버(out)·새 알림이면 펼침
-            let expanded = out > 0 || alertOpen
+            let expanded = out > 0
             let i = islandContent(expanded: expanded)
             petView.island = i
             let c = CGPoint(x: origin.x + petSize.width / 2, y: origin.y + petSize.height / 2)
@@ -183,7 +186,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             petView.island = nil
             petView.peeking = petView.character?.files[.peek] != nil
             f = Geometry.dockFrame(size: petSize, x: origin.x, full: screen.frame, dockTop: DockWatch.top(of: screen),
-                                   hidden: DockWatch.info.autohide && !DockWatch.info.shown, out: out, peek: petView.peeking, body: petView.bodyUnit)
+                                   hidden: noDock, out: out, peek: petView.peeking, body: petView.bodyUnit)
         } else {
             petView.island = nil
             f = Geometry.frame(size: petSize, origin: origin, spot: spot, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
@@ -191,10 +194,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if !spot.hasPill && spot != .dock { setRowKeys(0) }
         if spot != .dock { petView.peeking = false }
         petView.mirrored = spot.mirrored
-        let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
-        petView.clipBelow = spot == .dock && !hiddenDock ? max(0, DockWatch.top(of: screen) - f.minY) : 0
+        petView.clipBelow = spot == .dock && !noDock ? max(0, DockWatch.top(of: screen) - f.minY) : 0
         pet.level = spot == .dock ? DockWatch.behindLevel : .floating
-        DockWatch.setNeeded(neighbors().contains { $0.spot == .dock } || spot == .dock)
         f = pet.backingAlignedRect(f, options: .alignAllEdgesNearest)   // F34: 화면 픽셀에 맞춰 흐림 방지
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup {
@@ -208,14 +209,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         updateDockPill()
     }
 
-    /// 새 알림으로 잠깐 펼친 상태와 알약 테두리 색(커서를 올리면 지운다)
-    private var alertOpen = false
-    private var alertBorder: NSColor?
-    private var alertOpenID = 0
-
     /// F34 알약 바 내용(design 100~104): 지금 할 일·경과·작업 중 N·다음 일정, 상태 틴트. 좌·우는 짧은 알약
     private func islandContent(expanded: Bool) -> PetView.Island {
-        PetView.Island(info: pillInfo(), expanded: expanded, short: spot != .top, dark: Theme.current == .dark, border: alertBorder)
+        PetView.Island(info: pillInfo(), expanded: expanded, short: spot != .top, dark: Theme.current == .dark)
     }
 
     private func pillInfo() -> PillInfo {
@@ -274,8 +270,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         d.info = pillInfo()
         if d.panel.isVisible, InfoMode.current != .always { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
         let body = bodyFrame
-        let hiddenDock = DockWatch.info.autohide && !DockWatch.info.shown
-        let floor = (hiddenDock ? screen.frame.minY : DockWatch.top(of: screen)) + 8
+        let floor = (DockWatch.absent(on: screen) ? screen.frame.minY : DockWatch.top(of: screen)) + 8
         d.show(at: CGPoint(x: body.midX, y: max(min(body.maxY, pet.frame.maxY) + 6, floor)), avoiding: .null, in: screen.frame)
     }
 
@@ -404,7 +399,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
         if spot == .dock { dockHover(inside) }
         guard spot.hasPill, drawer == nil else { return }
-        if inside { alertBorder = nil }
         if inside {
             let work = DispatchWorkItem { [weak self] in self?.place(animated: true, out: 1) }
             hoverWork = work
@@ -438,6 +432,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
         place(animated: true)
         save()
+        onSettled(self)   // 자리 캐릭터는 하나
     }
 
     // MARK: 귀환 브리핑 (F8)
@@ -472,6 +467,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 펫에서 나온 창은 펫을 끌면 함께 움직인다
     func follow(_ window: NSWindow?) {
         guard let window, window.isVisible else { return }
+        stopWalk()   // 붙은 창이 끌려가지 않게
         pet.addChildWindow(window, ordered: .above)
     }
 
@@ -494,11 +490,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private var chipTimer: Timer?
     deinit { chipTimer?.invalidate() }
-    private var pendingTasks: [TaskItem] { TaskStore.anyOn ? TaskLogic.pending(TaskStore.shared.items, now: Date()) : [] }
-    /// F26: 칩 내용(남은 할 일·다음 일정)
-    private var glance: Glance {
-        Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
-    }
 
     /// F34: 잠 안 자기 켜짐 → 각성 얼굴
     func setAwake(_ on: Bool) { petView.awake = on }
@@ -550,7 +541,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 오늘 카드(세로 메뉴·두 번 누르기·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
     private func openToday(typing: Bool = false) {
         FirstUse.mark(typing ? .write : .today)
-        TodayCard.shared.onOpenSettings = { [weak self] in self?.openSettings() }   // 누른 펫의 설정
+        stopWalk()   // 카드가 걷는 펫을 따라 움직이지 않게
+        TodayCard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.openSettings() }   // 누른 펫의 설정
         TodayCard.shared.mascot = petView.character?.image(.happy)
         MenuList.shared.close()   // 열린 것은 앱 전체에서 하나
         TaskBoard.shared.close()
@@ -559,7 +551,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if !TodayCard.shared.isOpen {
             TodayCard.shared.onClose = { [weak self] in self?.updateDockPill() }   // 정보 보기 '항상'이면 알약이 돌아온다
             // F34: 메뉴처럼 자리마다 여는 방향(Dock = 곰 머리 위, 사용자 결정 2026-12-05)
-            TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet, growFrom: nil,
+            TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet,
                                   placer: { [weak self] size in
                                       guard let self else { return nil }
                                       return MenuPlace.frame(spot: self.spot, body: self.bodyFrame, size: size, in: self.screen.visibleFrame)
@@ -592,7 +584,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private func openBoard() {
         FirstUse.mark(.board)
         if TodayCard.shared.isOpen { TodayCard.shared.close() }
-        TaskBoard.shared.onOpenSettings = { [weak self] in self?.openSettings() }
+        TaskBoard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.openSettings() }
         TaskBoard.shared.open(on: screen)
     }
 
@@ -646,6 +638,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         stopWalk()
         lifeTimers.forEach { $0.invalidate() }; lifeTimers = []
         chipTimer?.invalidate()
+        hoverKeyTimer?.invalidate(); hoverWork?.cancel(); dockHoverWork?.cancel()
+        petView.stopTimers()
         if MenuList.shared.owner === self { MenuList.shared.close() }
         setVisible(false)
         let d = UserDefaults.standard
@@ -658,6 +652,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 4초마다: 바탕화면 펫이 한가하면 가끔 천천히 걷는다(화면 밖으로 안 나감, 창은 무시)
     private func wanderTick() {
         guard spot == .free, isVisible, stepTimer == nil, !resting, !hovering, petView.base == .idle, petView.island == nil,
+              pet.childWindows?.contains(where: \.isVisible) != true,   // 설정·서랍·소식 창이 붙어 있으면 창까지 끌려간다
               !FocusSession.shared.isOn, MenuList.shared.owner !== self || !MenuList.shared.isOpen, !TodayCard.shared.isOpen,
               Double.random(in: 0..<1) < 0.35 else { return }
         let v = screen.visibleFrame
@@ -825,6 +820,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     // MARK: 설정
 
     private var settingsPanel: FloatingPanel?
+    private weak var settingsTabs: SettingsTabs?
     private var settingsKeepAlive: [AnyObject] = []
     private var settingsMonitor: Any?
 
@@ -835,7 +831,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     private func openSettings() {
-        guard settingsPanel == nil else { return }
+        guard settingsPanel == nil else { settingsTabs?.showNext(); return }
 
         func popup(_ items: [String], selected: Int, _ pick: @escaping (Int) -> Void) -> NSPopUpButton {
             let p = NSPopUpButton()
@@ -1023,9 +1019,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [label("곰 누르기"), popup(ClickAction.choices.map(\.title), selected: ClickAction.choices.firstIndex { $0.id == ClickAction.current } ?? 0) {
                     ClickAction.current = ClickAction.choices[$0].id },
                  hint("왼쪽 한 번 누르면 할 일. 오른쪽 클릭은 늘 메뉴, 두 번 누르기는 투데이뷰예요.")],
-                [label("24시간제로 보기"), check(ClockMode.hour24) { ClockMode.hour24 = $0 }],
-                // F26: 작업 구슬은 꺼 둠(머리 위 칩으로 대신): 펫 위에 작업 구슬 설정
-                [label("초까지 보기"), check(ClockMode.showSeconds) { ClockMode.showSeconds = $0 }],
             ])])),
             SettingsTab(id: "pet", title: "캐릭터", symbol: "pawprint", content: SettingsTabs.grid([("이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", [
                 [NSView(), CharacterPicker(Self.characters.map { ($0.0, $0.0 == "bear" ? "곰 (기본)" : $0.1) }, selected: characterName) { [weak self] in self?.characterName = $0 }],
@@ -1110,6 +1103,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             self?.closeSettings()
             AppShortcut.actions[.board]?()
         }
+        settingsTabs = tabView
         let size = tabView.frame.size
         let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: size))
         effect.material = .hudWindow
@@ -1368,6 +1362,44 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             }
             popup.isEnabled = !cals.isEmpty
         }
+        // F34: 작업 보드 카테고리 = 미리 알림 목록. 켜고 끄기(연결만 바뀌고 목록은 그대로)와 새로 만들기
+        let catBox = NSStackView()
+        catBox.orientation = .vertical; catBox.alignment = .leading; catBox.spacing = 8
+        let catProblem = note(""); catProblem.textColor = .systemRed
+        func refreshCategories() {
+            let lists = store.reminderAccess == .ok ? store.store.calendars(for: .reminder).filter(\.allowsContentModifications) : []
+            let on = store.categoryIDs
+            var rows: [NSView] = lists.map { c in
+                let id = c.calendarIdentifier
+                let dot = NSTextField(labelWithString: "●"); dot.font = .systemFont(ofSize: 10); dot.textColor = c.color ?? .systemGray
+                let name = label(c.title); name.lineBreakMode = .byTruncatingTail
+                name.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                let sw = SettingsTabs.toggle(on.contains(id)) { isOn in
+                    store.categoryIDs = store.categoryIDs.filter { $0 != id } + (isOn ? [id] : [])
+                }
+                sw.setAccessibilityLabel(c.title)
+                let row = NSStackView(views: [dot, name, NSView(), sw])
+                row.widthAnchor.constraint(equalToConstant: SettingsTabs.width - 76).isActive = true
+                return row
+            }
+            if rows.isEmpty { rows = [note("위에서 '할 일'을 켜고 권한을 주면 미리 알림 목록이 여기에 보여요.")] }
+            catBox.setViews(rows, in: .leading)
+            SettingsTabs.refit(catBox)
+        }
+        let catName = NSTextField()
+        catName.placeholderString = "새 카테고리 이름"
+        catName.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        let catAdd = ClosureButton("추가") {
+            let name = catName.stringValue.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return }
+            let problem = store.addCategories([name])
+            catProblem.stringValue = problem ?? ""
+            if problem == nil { catName.stringValue = "" }
+            refreshCategories()
+        }
+        catName.target = catAdd; catName.action = #selector(NSButton.performClick(_:))
+        (catName.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false   // ↩일 때만(칸을 벗어났다고 목록을 만들지 않게)
         func refresh() {
             remStatus.stringValue = status(.reminder, on: TaskStore.remindersOn)
             evStatus.stringValue = status(.event, on: TaskStore.eventsOn)
@@ -1376,6 +1408,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             fill(remList, TaskStore.granted(.reminder) ? store.store.calendars(for: .reminder).filter(\.allowsContentModifications) : [], selected: store.reminderCalendar(), key: "tasksReminderList")
             fill(evList, TaskStore.granted(.event) ? store.store.calendars(for: .event).filter(\.allowsContentModifications) : [],
                  selected: store.eventCalendar(), key: "tasksEventCalendar")
+            refreshCategories()
         }
         refresh()
         // F26 빠른 실행 단축키
@@ -1407,19 +1440,24 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             [NSView(), NSStackView(views: [remStatus, remOpen])],
             [label("할 일 저장할 목록"), remList],
             [NSView(), note("'미리 알림' 앱에는 '미리 알림'·'업무'처럼 목록이 여러 개 있을 수 있어요. 투데이뷰나 빠른 실행에서 새 할 일을 적으면 여기서 고른 목록에 들어가요. 할 일을 보여 줄 때는 모든 목록을 함께 보여 줘요.")],
+        ]), ("작업 보드 카테고리", [
+            [NSView(), note("켠 목록이 작업 보드의 열이 돼요. 켠 순서대로 왼쪽부터 놓이고, 꺼도 목록과 할 일은 지워지지 않아요.")],
+            [NSView(), catBox],
+            [NSView(), NSStackView(views: [catName, catAdd])],
+            [NSView(), note("없는 이름이면 '미리 알림' 앱에 새 목록을 만들어요. iPhone에도 같이 생겨요.")],
+            [NSView(), catProblem],
+        ]), (nil, [
             [label("일정"), SettingsTabs.toggle(TaskStore.eventsOn) { on in store.setEnabled(.event, on) { refresh() } }, note("일정은 Mac의 '캘린더' 앱(iCloud·Google 계정 포함)에서 읽고 저장해요. 켜면 '캘린더' 권한을 물어요.")],
             [NSView(), NSStackView(views: [evStatus, evOpen])],
             [label("일정 저장할 캘린더"), evList],
             [NSView(), note("'캘린더' 앱에는 '집'·'직장'·Google 계정처럼 캘린더가 여러 개 있어요. 시간이 있는 입력(예: 내일 3시 치과)은 일정으로 저장되는데, 그때 들어갈 캘린더를 고르는 곳이에요. 볼 때는 모든 캘린더를 함께 보여 줘요.")],
-            [label("일정 볼 기간"), choice((1...7).map { $0 == 1 ? "오늘만" : "오늘부터 \($0)일 이내" }, selected: TaskStore.eventDays - 1) { TaskStore.eventDays = $0 + 1 }],
-            [NSView(), note("투데이뷰의 '일정' 칸에 보일 일정 범위예요. 예: '오늘부터 7일 이내'면 오늘을 포함해 7일 안의 일정이 보여요. 할 일 창은 이 설정과 상관없이 오늘과 다음 일정이 있는 날까지만 보여 줘요.")],
             [label("할 일 알려 주기"), choice(nudges.map { $0 == 0 ? "끄기" : "\($0)분마다" }, selected: nudges.firstIndex(of: TaskStore.nudgeMinutes) ?? 3) { TaskStore.nudgeMinutes = nudges[$0] }],
             [NSView(), note("일정은 1시간 전에 알리고(다시 알려 줄 시간은 알림에서 고름), '알겠어요(알림 끄기)'를 누르지 않았으면 시작할 때 한 번 더 알려 줘요. 남은 할 일은 정한 간격마다 곰 옆에 알려 줘요. macOS 집중 모드가 켜져 있으면 띄우지 않아요.")],
             [label("알릴 때 소리"), SettingsTabs.toggle(TaskStore.soundOn) { TaskStore.soundOn = $0 }],
             [NSView(), note("시간이 된 항목은 macOS 알림으로도 와요. Tasky가 켜져 있으면 곰도 알려 줘요.")],
             [label("빠른 실행 단축키"), NSStackView(views: [quickKey, quickReset, quickMark])],
             [NSView(), note("어느 앱에서든 이 키를 누르면 화면 가운데에 명령 바가 떠요. 할 일·일정 적기, 기능 실행(캡처·창 정리 등), 할 일·클립보드 찾기를 한 줄로 해요.")],
-            [NSView(), note("할 일 적기·기능 실행·찾기를 한 줄로 해요. 곰을 두 번 눌러도 열려요. ⌘P는 거의 모든 앱의 '프린트'라 ⌘⇧P를 기본으로 했어요.")],
+            [NSView(), note("할 일 적기·기능 실행·찾기를 한 줄로 해요. ⌘P는 거의 모든 앱의 '프린트'라 ⌘⇧P를 기본으로 했어요.")],
         ])])
     }
 
@@ -1747,7 +1785,7 @@ final class App: NSObject {
         for s in AppShortcut.allCases { AppShortcut.actions[s] = { [weak self] in self?.runShortcut(s) } }
         // F34 12단계 집중: 켜는 동안 캐릭터 알림 동작은 미룬다(싱잉볼 쉼과 같은 방식), 끝나면 점프 + 알림
         NotificationCenter.default.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
-            FocusSession.shared.isOn ? self?.awayStart("focus") : self?.awayEnd("focus")
+            if FocusSession.shared.isOn { self?.awayStart("focus") } else { self?.awayEnd("focus"); TaskAlerts.shared.releaseHeld() }
         }
         FocusSession.shared.onFinish = { [weak self] in
             self?.pets.filter(\.isVisible).forEach { $0.celebrateFocus() }
@@ -1796,9 +1834,8 @@ final class App: NSObject {
         let index = counter
         counter += 1
         UserDefaults.standard.set(counter, forKey: "petCounter")
-        let pet = PetController(id: id, index: index)
+        let pet = PetController(id: id, index: index) { [weak self] in self?.pets ?? [] }
         pet.onBowl = { [weak self] in self?.openBowl(from: $0) }
-        pet.neighbors = { [weak self] in self?.pets ?? [] }
         pet.setAwake(Awake.shared.isOn)
         pet.onTakeOut = { [weak self] in self?.takeOutPet() }
         pet.onRetire = { [weak self] in self?.retirePet($0) }
@@ -1808,6 +1845,7 @@ final class App: NSObject {
 
     /// F34 12단계 펫 꺼내기: 바탕화면에 새 펫(아직 안 꺼낸 캐릭터부터)
     private func takeOutPet() {
+        if App.petsHidden { App.petsHidden = false; return }   // '메뉴 막대만'이면 숨긴 캐릭터부터 꺼낸다
         let used = Set(pets.map(\.character))
         let id = UUID().uuidString
         UserDefaults.standard.set((PetController.characters.first { !used.contains($0.0) } ?? PetController.characters[0]).0, forKey: "pet.\(id).pixelCharacter")
@@ -1877,12 +1915,6 @@ final class App: NSObject {
         synth.fadeOutAndStop()
         // 쉼 중 보류는 알림을 막는 데만 쓰고, 그 사이 일은 브리핑(F8)이 보여 준다
         awayEnd("rest")
-    }
-
-    /// 쉼을 시작한 펫, 없으면(보냈거나 숨김) 첫 번째 보이는 펫
-    private func listPet() -> PetController? {
-        if let restPet, restPet.isVisible { return restPet }
-        return pets.first { $0.isVisible } ?? pets.first
     }
 
     private func saveList() { UserDefaults.standard.set(pets.map(\.id), forKey: "pets") }
@@ -2022,7 +2054,7 @@ final class App: NSObject {
             if s == .write { TodayCard.shared.focusInput() }
         case .board:
             FirstUse.mark(s)
-            TaskBoard.shared.onOpenSettings = { [weak self] in self?.pets.first?.openSettingsFromMenu() }
+            TaskBoard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.pets.first?.openSettingsFromMenu() }
             TaskBoard.shared.isOpen ? TaskBoard.shared.close() : TaskBoard.shared.open(on: NSScreen.main ?? NSScreen.screens[0])
         case .focus: FirstUse.mark(s); FocusSession.shared.toggle()
         }
@@ -2030,7 +2062,7 @@ final class App: NSObject {
 
     private func openTodayFromMenuBar() {
         guard let bar = App.menuBarAnchor() else { return }
-        TodayCard.shared.onOpenSettings = { [weak self] in self?.pets.first?.openSettingsFromMenu() }
+        TodayCard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.pets.first?.openSettingsFromMenu() }
         TodayCard.shared.mascot = nil
         TodayCard.shared.open(near: { App.menuBarAnchor()?.frame ?? bar.frame }, in: bar.visible, below: true, parent: nil)
     }
@@ -2056,8 +2088,6 @@ final class App: NSObject {
 
     /// '오늘 보기 — 할 일 3 · 2:00 치과', 빠른 실행 옆에 지금 단축키. 오늘 카드는 메뉴 막대만일 때만(펫이면 곰을 누르면 된다)
     private func refreshTopMenu() {
-        let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
-        _ = g
         statusHeader.update(head: pets.first?.headImage, items: TaskStore.anyOn ? TaskStore.shared.items : [])
         for (s, item) in featureItems {
             let on = AppShortcut.actions[s] != nil

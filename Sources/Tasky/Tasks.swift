@@ -175,15 +175,6 @@ enum TaskLogic {
         return events.filter { $0.date! < end }
     }
 
-    /// F27 오늘 카드 일정: 지금(시작 5분 지난 것까지)부터 `days`일 뒤 자정 전까지, 시간 순
-    static func upcomingEvents(_ items: [TaskItem], now: Date, days: Int, calendar: Calendar = .current) -> [TaskItem] {
-        let end = calendar.date(byAdding: .day, value: max(1, days), to: calendar.startOfDay(for: now))!
-        return items.filter { i in
-            guard i.isEvent, let d = i.date else { return false }
-            return d < end && (i.hasTime ? d >= now.addingTimeInterval(-300) : d >= calendar.startOfDay(for: now))
-        }.sorted { $0.date! < $1.date! }
-    }
-
     /// F27 일정 알림 단계(분 전)
     /// F28: 30분 전은 뺐다 — 사용자가 1시간 전 알림에서 '다시 알려 줘요'로 직접 정한다(사용자 결정 2026-11-06)
     static let eventStages = [60, 0]
@@ -210,8 +201,20 @@ enum TaskLogic {
     /// 알림 패널 윗줄: "1시간 뒤 일정" · "30분 뒤 일정" · "지금 시작해요"
     static func eventLead(start: Date, now: Date) -> String {
         let m = Int((start.timeIntervalSince(now) / 60).rounded())
+        if m < -2 { return "\(-m)분 전에 시작했어요" }   // 집중이 끝난 뒤 늦게 보내는 알림
         if m <= 0 { return "지금 시작해요" }
         return m >= 60 ? "\(m / 60)시간\(m % 60 == 0 ? "" : " \(m % 60)분") 뒤 일정" : "\(m)분 뒤 일정"
+    }
+
+    /// 일정의 끝. 시간 일정은 길이를, 종일 일정은 며칠짜리인지를 지킨다(새 일정·종일 → 시간은 1시간).
+    /// 종일의 끝은 마지막 날 안의 시각이다(EventKit이 그날 23:59:59로 맞춘다). 하루를 더하면 이틀짜리가 된다.
+    static func eventEnd(start: Date, hasTime: Bool, old: (start: Date, end: Date, allDay: Bool)? = nil, calendar: Calendar = .current) -> Date {
+        guard hasTime else {
+            let days = old.map { $0.allDay ? calendar.dateComponents([.day], from: calendar.startOfDay(for: $0.start), to: $0.end).day ?? 0 : 0 } ?? 0
+            return calendar.date(byAdding: .day, value: days, to: start)!
+        }
+        let length = old.map { $0.allDay ? 0 : $0.end.timeIntervalSince($0.start) } ?? 0
+        return start.addingTimeInterval(max(length, 3600))
     }
 
     static func alertKey(_ item: TaskItem, at date: Date?) -> String? {
@@ -245,11 +248,6 @@ final class TaskStore {
         set { UserDefaults.standard.set(newValue, forKey: "tasksSound") }
     }
     static var anyOn: Bool { remindersOn || eventsOn }
-    /// F27: 일정을 며칠 뒤까지 볼지(1~7, 기본 7)
-    static var eventDays: Int {
-        get { min(7, max(1, UserDefaults.standard.object(forKey: "eventDays") as? Int ?? 7)) }
-        set { UserDefaults.standard.set(min(7, max(1, newValue)), forKey: "eventDays"); shared.onChange() }
-    }
     /// F27: 남은 할 일을 몇 분마다 알릴지(0 = 끄기, 기본 60)
     static var nudgeMinutes: Int {
         get { UserDefaults.standard.object(forKey: "nudgeMinutes") as? Int ?? 60 }
@@ -369,13 +367,10 @@ final class TaskStore {
             if asEvent, let date, useEvents, let cal = eventCalendar() {
                 let e = EKEvent(eventStore: store)
                 e.title = name; e.calendar = cal
-                if hasTime {
-                    e.startDate = date; e.endDate = date.addingTimeInterval(3600)
-                    e.addAlarm(EKAlarm(relativeOffset: 0))
-                } else {
-                    e.isAllDay = true
-                    e.startDate = Calendar.current.startOfDay(for: date); e.endDate = e.startDate.addingTimeInterval(86400)
-                }
+                e.isAllDay = !hasTime
+                let start = hasTime ? date : Calendar.current.startOfDay(for: date)
+                e.startDate = start; e.endDate = TaskLogic.eventEnd(start: start, hasTime: hasTime)
+                if hasTime { e.addAlarm(EKAlarm(relativeOffset: 0)) }
                 try store.save(e, span: .thisEvent)
             } else if useReminders, let cal = list ?? reminderCalendar() {
                 let r = EKReminder(eventStore: store)
@@ -412,10 +407,10 @@ final class TaskStore {
                 try store.save(r, commit: true)
             } else if let e = ref as? EKEvent {
                 guard let date else { return "일정에는 날짜가 필요해요." }
-                let length = max(e.endDate.timeIntervalSince(e.startDate), 3600)
+                let start = hasTime ? date : Calendar.current.startOfDay(for: date)
+                let end = TaskLogic.eventEnd(start: start, hasTime: hasTime, old: (e.startDate, e.endDate, e.isAllDay))
                 e.isAllDay = !hasTime
-                e.startDate = hasTime ? date : Calendar.current.startOfDay(for: date)
-                e.endDate = hasTime ? date.addingTimeInterval(length) : e.startDate.addingTimeInterval(86400)
+                e.startDate = start; e.endDate = end
                 try store.save(e, span: .thisEvent)
             }
         } catch { NSLog("Tasky 고치기 실패: \(error)"); store.reset(); reload(); return "고치지 못했어요: \(error.localizedDescription)" }
@@ -425,14 +420,19 @@ final class TaskStore {
 
     func complete(_ item: TaskItem) {
         guard let r = item.ref as? EKReminder else { return }
+        // 끝낸 일에 '작업 중' 표시가 남으면 아이폰에서 완료를 풀거나 반복 할 일의 다음 회차가 바로 작업 중이 된다
+        let wasWorking = TaskQueue.isWorking(r.notes)
+        if wasWorking { r.notes = TaskQueue.setWorking(r.notes, false) }
         r.isCompleted = true
         try? store.save(r, commit: true)
         reload()
         NotificationCenter.default.post(name: Self.completedNote, object: nil, userInfo: ["title": item.title])   // F34 알약 완료 틴트
         DoneToast.show(item.title) { [weak self] in   // F26: 4초 동안 되돌리기
+            guard let self else { return }
             r.isCompleted = false
-            try? self?.store.save(r, commit: true)
-            self?.reload()
+            if wasWorking, TaskQueue.canStart(working: TaskQueue.workingCount(self.items)) { r.notes = TaskQueue.setWorking(r.notes, true) }
+            try? self.store.save(r, commit: true)
+            self.reload()
         }
     }
 
@@ -554,10 +554,38 @@ final class TaskAlerts {
         }
     }
 
-    /// 집중 모드면 띄우지 않는다(F27)
+    /// 집중 모드면 띄우지 않는다(F27). 집중 25분(F34) 중이면 모아 두었다 끝날 때 보낸다
     private func post(_ n: TaskNotice) {
         guard !FocusState.isOn else { return }
+        if FocusSession.shared.isOn { held = Self.hold(held, n); return }
         onDue(n)
+    }
+
+    private var held: [TaskNotice] = []
+
+    /// 같은 일정의 앞 단계와 앞선 '남은 할 일'은 새것으로 바꾼다(끝났을 때 겹쳐 뜨지 않게)
+    static func hold(_ held: [TaskNotice], _ n: TaskNotice) -> [TaskNotice] {
+        held.filter { h in
+            if case .nudge = h, case .nudge = n { return false }
+            return h.eventID == nil || h.eventID != n.eventID
+        } + [n]
+    }
+
+    /// 보내기 전에: 그 사이 끝내거나 지운 것은 뺀다. 남은 것이 없으면 nil
+    static func fresh(_ n: TaskNotice, ids: Set<String>) -> TaskNotice? {
+        switch n {
+        case .event(let i, _), .todo(let i): return ids.contains(i.id) ? n : nil
+        case .nudge(let list):
+            let left = list.filter { ids.contains($0.id) }
+            return left.isEmpty ? nil : .nudge(left)
+        }
+    }
+
+    /// 집중이 끝남(그만두기 포함): 모아 둔 알림을 보낸다
+    func releaseHeld() {
+        let ids = Set(TaskStore.shared.items.map(\.id)), all = held
+        held = []
+        all.compactMap { Self.fresh($0, ids: ids) }.forEach(post)
     }
 
     /// 알겠어요(알림 끄기): 이 일정의 남은 알림(시작할 때 포함)을 보내지 않는다

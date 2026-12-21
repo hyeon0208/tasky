@@ -219,8 +219,8 @@ enum Effect: String, CaseIterable {
 /// 펫이 놓인 상황. 바탕 상황(대기·졸기·끌기·파일 다가옴·변환 중·쉼·걷기)은 바뀔 때까지 이어지고,
 /// 나머지는 잠깐 보였다가 바탕으로 돌아간다.
 enum Situation: CaseIterable {
-    case idle, sleepy, click, pet, sulk, drag, land, toss, fileNear, converting, converted
-    case jobDone, jobWaiting, jobFailed, briefing, rest, walk, friend
+    case idle, sleepy, pet, drag, land, toss, fileNear, converting, converted
+    case jobDone, jobWaiting, briefing, rest, walk, friend
 }
 
 enum Motion { case none, breathe, breatheSlow, breatheRest, hop, jumpTwice, sway, squish, pendulum, shake, chew, stretch, wave, walk, turn }
@@ -237,9 +237,7 @@ struct Reaction: Equatable {
         switch s {
         case .idle: Reaction(pose: .idle, motion: .breathe, effect: nil, seconds: 0)
         case .sleepy: Reaction(pose: .sleep, motion: .breatheSlow, effect: .zz, seconds: 0)
-        case .click: Reaction(pose: .happy, motion: .hop, effect: nil, seconds: 0.5)
         case .pet: Reaction(pose: .happy, motion: .sway, effect: .heart, seconds: 1.2)
-        case .sulk: Reaction(pose: .grumpy, motion: .turn, effect: .puff, seconds: 3)
         case .drag: Reaction(pose: .dangle, motion: .pendulum, effect: nil, seconds: 0)
         case .land: Reaction(pose: .squish, motion: .squish, effect: nil, seconds: 0.4)
         case .toss: Reaction(pose: .surprised, motion: .none, effect: .shock, seconds: 0.8)
@@ -248,23 +246,11 @@ struct Reaction: Equatable {
         case .converted: Reaction(pose: .happy, motion: .hop, effect: .sparkle, seconds: 1.2)
         case .jobDone: Reaction(pose: .jump, motion: .jumpTwice, effect: .note, seconds: 1.2)
         case .jobWaiting: Reaction(pose: .handup, motion: .sway, effect: .exclaim, seconds: 2.5)
-        case .jobFailed: Reaction(pose: .sad, motion: .shake, effect: .sweat, seconds: 2.5)
         case .briefing: Reaction(pose: .handup, motion: .wave, effect: nil, seconds: 1.6)
         case .rest: Reaction(pose: .bowl, motion: .breatheRest, effect: nil, seconds: 0)
         case .walk: Reaction(pose: .walk1, motion: .walk, effect: nil, seconds: 0)
         case .friend: Reaction(pose: .happy, motion: .hop, effect: .heart, seconds: 1.5)
         }
-    }
-}
-
-/// 너무 자주 찌르면 삐침: 3초 안에 5번
-struct PokeCounter {
-    private(set) var times: [Date] = []
-    mutating func poke(at now: Date = Date()) -> Bool {
-        times = times.filter { now.timeIntervalSince($0) < 3 } + [now]
-        guard times.count >= 5 else { return false }
-        times = []
-        return true
     }
 }
 
