@@ -242,6 +242,11 @@ enum SelfTest {
             check(p.terminationStatus == 0, "--hook은 아무것도 안 하고 0")
         }
 
+        // 집중 알림음: 다섯 개 모두 파일이 있고 짧다(1초 안)
+        for s in FocusSound.allCases { check((s.sound?.duration ?? 9) < 1, "집중 알림음: \(s.rawValue)") }
+        // 집중 팻말은 아주 작게: 1시간 미만이면 70, 2시간이어도 90을 넘지 않고, 커서를 올릴 때만 넓어진다
+        check(FocusSign.size("34:57", hovered: false).width <= 70 && FocusSign.size("2:00:00", hovered: false).width <= 90, "집중 팻말 너비")
+        check(FocusSign.size("34:57", hovered: true).width > FocusSign.size("34:57", hovered: false).width + 40, "집중 팻말 펼침")
         // F6 싱잉볼: 소리 세기, 오디오 엔진 켜고 끄기
         check(BowlSynth.targetLevel(angularSpeed: 0) == 0 && BowlSynth.targetLevel(angularSpeed: 0.3) == 0, "느리면 울리지 않음")
         check(BowlSynth.targetLevel(angularSpeed: 3) == 1 && BowlSynth.targetLevel(angularSpeed: -3) == 1, "적당한 속도에서 가장 큼(방향 무관)")

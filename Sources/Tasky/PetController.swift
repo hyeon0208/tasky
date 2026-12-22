@@ -232,6 +232,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// F34 Dock 자리 알약(design 103): 독에 있는 곰에 커서를 0.3초 올려 두면 곰 머리 위에 뜬다(사용자 결정 2026-12-05).
     /// 커서가 곰과 알약 둘 다 떠나면 숨긴다. Dock 자리의 첫 펫(자리 캐릭터)만, 옆 독이면 없음
     private var dockPill: DockPill?
+    private var focusSign: FocusSign?
     private var dockPillWanted = false
     private var dockHoverWork: DispatchWorkItem?
     static let dockPillDwell: TimeInterval = 0.3
@@ -272,18 +273,31 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
               !MainWindow.shared.isFront, !MenuList.shared.isOpen else {
             if spot != .dock { dockPillWanted = false }
             if let d = dockPill, d.panel.isVisible { d.hide() }
+            focusSign?.hide()
             return
         }
+        let info = pillInfo(), body = bodyFrame
+        let floor = (DockWatch.absent(on: screen) ? screen.frame.minY : DockWatch.top(of: screen)) + 8
+        if focus, info.tint != .mac {   // 집중 중에는 작은 팻말만. 곧 잠든다는 알림([끄기])은 알약으로 보인다
+            dockPill?.hide()
+            let s = focusSign ?? {
+                let s = FocusSign()
+                s.onClick = { [weak self] in self?.openMain(.today) }
+                focusSign = s
+                return s
+            }()
+            s.show(at: CGPoint(x: body.midX, y: max(min(body.maxY, pet.frame.maxY) + 3, floor)), in: screen.frame)
+            return
+        }
+        focusSign?.hide()
         let d = dockPill ?? {
             let d = DockPill()
             d.onClick = { [weak self] in self?.openMain(.today) }
             dockPill = d
             return d
         }()
-        d.info = pillInfo()
+        d.info = info
         if d.panel.isVisible, InfoMode.current != .always, !focus { return }   // 떠 있는 동안은 자리를 옮기지 않는다(독이 숨거나 곰이 내려가도)
-        let body = bodyFrame
-        let floor = (DockWatch.absent(on: screen) ? screen.frame.minY : DockWatch.top(of: screen)) + 8
         d.show(at: CGPoint(x: body.midX, y: max(min(body.maxY, pet.frame.maxY) + 6, floor)), avoiding: .null, in: screen.frame)
     }
 
@@ -700,7 +714,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     /// 메뉴·오늘 카드가 열리면 Dock 알약은 숨긴다(열린 것이 더 많이 보여 줌)
-    var pillFrame: CGRect? { dockPill.flatMap { $0.panel.isVisible ? $0.panel.frame : nil } }
+    var pillFrame: CGRect? { [dockPill?.panel, focusSign?.panel].compactMap { $0 }.first(where: \.isVisible)?.frame }
     private func hideDockPill() {
         guard spot == .dock else { return }
         dockHoverWork?.cancel(); dockPillWanted = false; updateDockPill()
@@ -1091,21 +1105,23 @@ final class App: NSObject {
         // F34 12단계 집중: 켜는 동안 캐릭터 알림 동작은 미룬다(싱잉볼 쉼과 같은 방식). 울릴 때마다 모아 둔 것을 보낸다
         FocusSession.shared.onEvent = { [weak self] event in
             let m = FocusSession.shared.minutes
+            let seen = MainWindow.shared.isFront && MainWindow.shared.tab == .focus   // 집중 탭에서 이미 보인다. 안내가 단추를 가리지 않게 뺀다
             func toast(_ text: String) { DoneToast.show(text: text, symbol: "timer", above: self?.pets.compactMap(\.pillFrame).first) }
             switch event {
             case .started:
                 self?.awayStart("focus")
+                if seen { MainWindow.shared.close() }   // 큰 창 대신 곰 머리 위 팻말만 남긴다
                 toast("집중 시작 · \(m)분마다 알려 줘요")
             case .rang:
                 self?.awayEnd("focus"); self?.awayStart("focus")
                 TaskAlerts.shared.releaseHeld()
                 self?.pets.filter(\.isVisible).forEach { $0.celebrateFocus() }
-                NSSound(named: "Glass")?.play()
+                FocusSound.chosen.play()
                 toast("\(m)분 지났어요. 잠깐 쉬어요")
             case .stopped:
                 self?.awayEnd("focus")
                 TaskAlerts.shared.releaseHeld()
-                toast("집중을 그만뒀어요")
+                if !seen { toast("집중을 그만뒀어요") }
             }
         }
         AppShortcut.register()

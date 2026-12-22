@@ -310,6 +310,80 @@ final class DockPill: NSView {
     }
 }
 
+/// 집중 중 곰 머리 위의 작은 나무 팻말(사용자가 고른 시안 C, 2026-12-22). 평소에는 남은 시간만, 커서를 올리면 '여기까지'가 붙는다
+final class FocusSign: NSView {
+    static let stopTitle = "여기까지", height: CGFloat = 26
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .heavy), small = NSFont.systemFont(ofSize: 12, weight: .bold)
+    let panel = FloatingPanel(size: CGSize(width: 66, height: height))
+    var onClick: () -> Void = {}
+    private var anchor = CGPoint.zero, screenFrame = CGRect.zero
+    private var hovered = false
+    private var timer: Timer?
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 66, height: Self.height))
+        panel.contentView = self
+        panel.hasShadow = true
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))   // 알약과 같은 층
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static func width(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
+    private static var stopWidth: CGFloat { width(stopTitle, small) + 14 }
+    static func size(_ time: String, hovered: Bool) -> CGSize { CGSize(width: width(time, font) + 20 + (hovered ? stopWidth + 2 : 0), height: height) }
+    private var time: String { FocusTab.clock(FocusSession.shared.end?.timeIntervalSinceNow ?? 0) }
+    private var stopRect: CGRect { CGRect(x: bounds.maxX - Self.stopWidth - 5, y: bounds.midY - 9, width: Self.stopWidth, height: 18) }
+
+    func show(at bottomCenter: CGPoint, in screen: CGRect) {
+        anchor = bottomCenter; screenFrame = screen
+        fit()
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        if timer == nil { timer = Ticker.every("집중 팻말", 1) { [weak self] _ in self?.fit() } }
+    }
+    func hide() {
+        timer?.invalidate(); timer = nil
+        hovered = false
+        panel.orderOut(nil)
+    }
+    private func fit() {
+        if hovered, !panel.frame.contains(NSEvent.mouseLocation) { hovered = false }   // 나간 신호를 놓쳐도 접는다
+        let s = Self.size(time, hovered: hovered)
+        let x = min(max(anchor.x - s.width / 2, screenFrame.minX + 8), screenFrame.maxX - s.width - 8)
+        let f = panel.backingAlignedRect(CGRect(x: x, y: anchor.y, width: s.width, height: s.height), options: .alignAllEdgesNearest)
+        if f != panel.frame { panel.setFrame(f, display: true); panel.invalidateShadow() }
+        setAccessibilityLabel("집중 \(time) 남음, \(Self.stopTitle)")
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Style.signEdge.setFill(); NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        Style.signFace.setFill(); NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 4, yRadius: 4).fill()
+        func text(_ s: String, _ f: NSFont, _ c: NSColor, x: CGFloat) {
+            let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
+            a.draw(at: CGPoint(x: x, y: bounds.midY - a.size().height / 2))
+        }
+        text(time, Self.font, Style.signInk, x: 10)
+        guard hovered else { return }
+        let r = stopRect
+        Style.signEdge.setFill(); NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).fill()
+        text(Self.stopTitle, Self.small, Style.signFace, x: r.minX + 7)
+    }
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovered = true; fit() }
+    override func mouseExited(with event: NSEvent) { fit() }
+    override func mouseUp(with event: NSEvent) {
+        if hovered, stopRect.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)) { FocusSession.shared.stop() } else { onClick() }
+    }
+    override func accessibilityPerformPress() -> Bool { FocusSession.shared.stop(); return true }
+}
+
 extension TaskStore {
     /// 목록 ID → 카테고리 이름(알약·보드의 칩)
     func categoryName(_ listID: String?) -> String? {

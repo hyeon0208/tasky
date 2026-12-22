@@ -33,6 +33,9 @@ enum Style {
     static let event = color(.event), now = color(.now), done = color(.done), ring = color(.ring)
     static let on = color(.on), knob = color(.knob), off = color(.off)
 
+    /// 나무 팻말(집중). 자리 비움 표시의 나무판과 같은 색이고 화면 색을 따르지 않는다
+    static let signEdge = rgb(0x8A5A24), signFace = rgb(0xF6E3BD), signInk = rgb(0x2B1A05)
+
     static var moreContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
     /// 유리 대신 창 바탕색으로 채울 때
     static var solid: Bool { moreContrast || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }

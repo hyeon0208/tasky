@@ -84,7 +84,10 @@ final class MainWindow: NSObject {
         }
         let nc = NotificationCenter.default
         nc.addObserver(forName: TaskStore.changedNote, object: nil, queue: .main) { [weak self] _ in self?.reload() }
-        nc.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in self?.focus.sync() }
+        nc.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.focus.sync()
+            if self?.tab == .focus { self?.layout() }   // 집중 중에는 창이 낮다
+        }
         nc.addObserver(forName: Theme.changedNote, object: nil, queue: .main) { [weak self] _ in self?.redraw() }
         nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
             if let w = n.object as? NSWindow, w.delegate is SettingsWindow { self?.isFront = false }   // 설정 창이 위로 왔다
@@ -222,7 +225,7 @@ final class MainWindow: NSObject {
     private func size(limit: CGFloat) -> CGSize {
         let wide = visible == .zero ? NSScreen.main?.visibleFrame ?? .zero : visible
         switch tab {
-        case .focus: return CGSize(width: min(400, wide.width - 24), height: 236)
+        case .focus: return CGSize(width: min(400, wide.width - 24), height: FocusSession.shared.isOn ? 186 : 236)
         case .all: return CGSize(width: min(1180, wide.width - 24), height: min(690, limit))
         case .today:
             let w = min(400, wide.width - 24)
@@ -553,7 +556,7 @@ final class FocusTab: NSView {
     private let label = NSTextField(labelWithString: ""), ends = ["5분", "그만둘 때까지 되풀이해요", "2시간"].map { NSTextField(labelWithString: $0) }
     private lazy var slider = StyledSlider(Double(FocusSession.chosen ?? 25), Double(FocusSession.range.lowerBound)...Double(FocusSession.range.upperBound), target: self, action: #selector(moved))
     private lazy var start = PillButton("집중 시작", primary: true, size: 14) { [weak self] in self?.begin() }
-    private lazy var stop = PillButton("그만두기", primary: false, size: 14) { FocusSession.shared.stop() }
+    private lazy var stop = PillButton(FocusSign.stopTitle, primary: false, size: 14) { FocusSession.shared.stop() }
     private var timer: Timer?
 
     init() {
@@ -590,7 +593,7 @@ final class FocusTab: NSView {
         ([slider, start] + ends as [NSView]).forEach { $0.isHidden = on }
         stop.isHidden = !on
         label.textColor = Style.ink
-        label.font = .monospacedDigitSystemFont(ofSize: on ? 64 : 20, weight: .bold)
+        label.font = .monospacedDigitSystemFont(ofSize: on ? 40 : 20, weight: .bold)
         label.stringValue = end.map { Self.clock($0.timeIntervalSinceNow) } ?? "\(minutes)분마다 알려 줘요"
         ends.forEach { $0.font = .systemFont(ofSize: 12); $0.textColor = Style.ink2 }
         let ticking = on && window?.isVisible == true && !isHidden

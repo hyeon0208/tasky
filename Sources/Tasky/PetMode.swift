@@ -17,6 +17,28 @@ enum Walk {
     }
 }
 
+/// 집중 타이머가 울릴 때 나는 소리. rawValue는 저장값이자 소리 파일 이름이라 바꾸지 않는다
+enum FocusSound: String, CaseIterable {
+    case ting, tok, dudung, totong, kungting
+    static let key = "focusSound"
+    private static var playing: NSSound?
+    static var chosen: FocusSound {
+        get { UserDefaults.standard.string(forKey: key).flatMap(FocusSound.init) ?? .ting }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+    var title: String {
+        switch self {
+        case .ting: "띠링"
+        case .tok: "똑"
+        case .dudung: "두둥"
+        case .totong: "토도통"
+        case .kungting: "쿵띵"
+        }
+    }
+    var sound: NSSound? { Resources.bundle?.url(forResource: "alarm-" + rawValue, withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: true) } }
+    func play() { Self.playing?.stop(); Self.playing = sound; Self.playing?.play() }
+}
+
 /// 집중: 고른 시간마다 알리고, 그만둘 때까지 되풀이한다(사용자 결정 2026-12-22, 25분 고정을 바꿈).
 /// 켜는 동안 캐릭터 알림 동작은 미루고 알약에 남은 시간. 모아 둔 알림은 울릴 때마다 보낸다
 final class FocusSession {

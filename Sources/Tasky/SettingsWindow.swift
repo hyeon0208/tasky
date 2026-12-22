@@ -367,6 +367,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 Row("알려 줄 간격", slider(Double(FocusSession.chosen ?? 25), Double(FocusSession.range.lowerBound)...Double(FocusSession.range.upperBound), { "\(FocusSession.snap(Int($0)))분" }) {
                     FocusSession.chosen = FocusSession.snap(Int($0)); NotificationCenter.default.post(name: FocusSession.changed, object: nil)
                 }, "⌥⌘F를 누르면 이 간격으로 바로 시작해요"),
+                Row("알림음", [choose(FocusSound.allCases.map(\.title), FocusSound.allCases.firstIndex(of: .chosen), "집중 타이머 알림음") { FocusSound.chosen = FocusSound.allCases[$0]; FocusSound.chosen.play() }], "고르면 바로 들려줘요"),
             ]),
         ]
     }
