@@ -5,6 +5,15 @@
     <title>Tasky</title>
     <!-- items -->
     <item>
+      <title>2.2.1</title>
+      <pubDate>Tue, 22 Dec 2026 18:16:35 +0900</pubDate>
+      <sparkle:version>2.2.1</sparkle:version>
+      <sparkle:shortVersionString>2.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/hyeon0208/tasky/releases/tag/v2.2.1</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/hyeon0208/tasky/releases/download/v2.2.1/Tasky-2.2.1.zip" sparkle:edSignature="mhSzvpT+VXDni6asYiHpGH9UvPvMPRKtvCF+E4CtnqYknH+XpCjwPsnYDcV3wu+aMbd/iiKlIaMu8yJO8OV4Aw==" length="3121217" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>2.2.0</title>
       <pubDate>Tue, 22 Dec 2026 16:40:16 +0900</pubDate>
       <sparkle:version>2.2.0</sparkle:version>
