@@ -225,15 +225,15 @@ private final class MenuListView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         if let h = hit(p) { drag = (h.g, h.r, p.y, false) }
     }
-    /// 줄을 위아래로 끌면 같은 묶음 안에서 자리를 바꾼다(줄 높이 절반을 넘으면 한 칸)
+    /// 줄을 위아래로 끌면 같은 묶음 안에서 자리를 바꾼다(한 줄 높이를 다 넘어야 한 칸. 누르다 조금 미끄러진 것은 클릭)
     override func mouseDragged(with event: NSEvent) {
         guard var d = drag else { return }
         let p = convert(event.locationInWindow, from: nil)
-        let steps = Int(((d.startY - p.y) / MenuList.rowHeight).rounded())
+        let steps = Int((d.startY - p.y) / MenuList.rowHeight)
         guard steps != 0 else { return }
         let to = min(max(d.r + steps, 0), groups[d.g].count - 1)
-        d.moved = true
         if to != d.r {
+            d.moved = true
             groups[d.g] = RingOrder.move(groups[d.g], from: d.r, to: to)
             d.startY -= CGFloat(to - d.r) * MenuList.rowHeight
             d.r = to
@@ -246,6 +246,9 @@ private final class MenuListView: NSView {
         defer { drag = nil }
         guard let d = drag else { return }
         if d.moved { onReorder(groups); return }
-        if let h = hit(convert(event.locationInWindow, from: nil)), h == (d.g, d.r) { onPick(groups[d.g][d.r]) }
+        let p = convert(event.locationInWindow, from: nil)
+        // 같은 줄에서 떼거나, 옆 줄로 조금(반 줄) 미끄러졌으면 누른 줄을 실행한다. 더 멀리 옮겨 떼면 취소
+        let same = hit(p).map { $0 == (d.g, d.r) } ?? false
+        if same || (bounds.contains(p) && abs(p.y - d.startY) < MenuList.rowHeight / 2) { onPick(groups[d.g][d.r]) }
     }
 }

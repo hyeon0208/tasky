@@ -16,6 +16,11 @@ final class FloatingPanel: NSPanel {
     }
     override var canBecomeKey: Bool { keyable }
     override var canBecomeMain: Bool { false }
+    /// 키 창이 아닐 때의 첫 클릭은 뷰에 따라 버려진다(설정 왼쪽 목록의 아이콘·여백, 처음 화면 카드). 먼저 키 창이 되어 첫 클릭부터 듣게 한다
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, keyable, !isKeyWindow { makeKey() }
+        super.sendEvent(event)
+    }
     /// 펫을 따라다니던 창은 닫힐 때 떼어 낸다(붙어 있으면 펫이 앞으로 올 때 다시 나타난다)
     override func orderOut(_ sender: Any?) {
         parent?.removeChildWindow(self)
@@ -28,8 +33,6 @@ protocol PetViewDelegate: AnyObject {
     func petClicked()
     /// F34 12단계: 핀치로 크기
     func petMagnified(_ m: CGFloat)
-    /// F26: 두 번 누르기 → 빠른 실행
-    func petDoubleClicked()
     /// F34: 오른쪽 클릭(또는 control+클릭) → 세로 메뉴
     func petRightClicked()
     /// delta: 누른 곳부터 지금 커서까지(누적)
@@ -48,13 +51,14 @@ final class PetView: NSView {
     var isSquare: Bool { character?.resolve(.idle) != nil }
     var mirrored = false { didSet { needsDisplay = true } }
     /// F34 Dock 자리: 쉬는 동안 빼꼼 그림(머리와 앞발만)을 쓴다
-    var peeking = false { didSet { if peeking != oldValue { needsLayout = true; show() } } }
+    var peeking = false { didSet { if peeking != oldValue { needsLayout = true; show(); updateTrackingAreas() } } }
     /// F34: 잠 안 자기 켜짐 = 각성 얼굴(평소·시선·깜빡임·졸음 대신, 그림이 있을 때만)
     var awake = false { didSet { if awake != oldValue { show() } } }
     /// F34 Dock 자리: 창 아래에서 이만큼(pt)은 그리지 않는다. 독은 반투명이라 뒤에 두기만 하면 몸이 비쳐 보여서, 독 윗선 아래를 잘라 낸다
     var clipBelow: CGFloat = 0 {
         didSet {
             guard clipBelow != oldValue, let layer else { return }
+            defer { updateTrackingAreas() }
             guard clipBelow > 0 else { layer.mask = nil; return }
             let m = layer.mask ?? CALayer()
             m.backgroundColor = NSColor.black.cgColor
@@ -81,6 +85,7 @@ final class PetView: NSView {
             if (island == nil) != (oldValue == nil) { show() }   // F34: 알약 ↔ 몸 그림 바꾸기
             needsLayout = true
             needsDisplay = true
+            updateTrackingAreas()
         }
     }
     /// 캐릭터가 그려지는 자리: 보통은 창 전체, 알약이면 작은 얼굴 칸
@@ -154,6 +159,7 @@ final class PetView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         needsLayout = true
+        updateTrackingAreas()   // 얼굴 자리는 창 크기를 따라간다
     }
 
     override func layout() {
@@ -179,18 +185,41 @@ final class PetView: NSView {
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         guard !urls.isEmpty else { return [] }
-        delegate?.petFilesEntered(urls)
+        dragged = urls
+        return draggingUpdated(sender)
+    }
+    /// 얼굴에 닿았을 때 한 번만 알린다(창의 빈 곳을 지나가면 아무 일도 없음)
+    private var dragged: [URL] = []
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard hitRect.contains(convert(sender.draggingLocation, from: nil)) else { return [] }
+        if !dragged.isEmpty { let urls = dragged; dragged = []; delegate?.petFilesEntered(urls) }
         return .copy
     }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         delegate?.petFilesDroppedOnBody()
         return true
     }
 
+    /// 커서와 클릭을 받는 곳: 보이는 얼굴만(창은 하트가 뜰 자리까지 있어 훨씬 크다). 독에 가린 부분도 뺀다. 알약이면 전체
+    var hitRect: CGRect {
+        let b = bodyUnit, r = CGRect(x: b.minX * bounds.width, y: b.minY * bounds.height, width: b.width * bounds.width, height: b.height * bounds.height)
+        return r.intersection(CGRect(x: 0, y: clipBelow, width: bounds.width, height: max(0, bounds.height - clipBelow)))
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        hitRect.contains(convert(point, from: superview)) ? super.hitTest(point) : nil
+    }
     override func updateTrackingAreas() {
+        super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: hitRect, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
+        // 영역이 줄어 커서가 밖에 남으면 나감 신호가 오지 않는다
+        if hovering, let window, !hitRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) { hoverEnded() }
+    }
+    private var hovering = false
+    private func hoverEnded() {
+        hovering = false
+        lastRubX = nil
+        delegate?.petHover(false)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -251,7 +280,7 @@ final class PetView: NSView {
             l.add(g, forKey: "drift")
         }
     }
-    var character: Character? { didSet { show(); updateBreathing() } }
+    var character: Character? { didSet { show(); updateBreathing(); updateTrackingAreas() } }
     /// 바탕 상황. 잠깐 반응이 끝나면 이리로 돌아온다.
     var base: Situation = .idle { didSet { if base != oldValue, transient == nil { show() } } }
     /// 걷기 그림은 왼쪽을 보므로 오른쪽으로 걸을 때 뒤집는다
@@ -283,7 +312,7 @@ final class PetView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let start = downPoint else { return }
         let now = NSEvent.mouseLocation
-        if !dragging, hypot(now.x - start.x, now.y - start.y) < 3 { return }
+        if !dragging, hypot(now.x - start.x, now.y - start.y) < Self.dragSlop { return }
         dragging = true
         // 잡은 곳에서 얼마나 왔는지(누적). 조각조각 더하면 창 좌표 반올림이 쌓여 커서가 캐릭터에서 멀어진다.
         delegate?.petDragged(by: CGVector(dx: now.x - start.x, dy: now.y - start.y))
@@ -292,32 +321,22 @@ final class PetView: NSView {
     override func mouseUp(with event: NSEvent) {
         defer { downPoint = nil; dragging = false }
         if dragging { delegate?.petDragEnded(); return }
-        // F27: 한 번 = 원형 메뉴, 두 번 = 오늘 카드. 두 번 누르기는 0.22초 안에 다시 눌렀을 때만(시스템 간격보다 짧게)
-        let now = ProcessInfo.processInfo.systemUptime
-        if let pending = pendingClick, now - lastClickUp < Self.doubleClickWindow {
-            pending.cancel(); pendingClick = nil
-            delegate?.petDoubleClicked()
-            return
-        }
-        lastClickUp = now
-        let work = DispatchWorkItem { [weak self] in self?.pendingClick = nil; self?.delegate?.petClicked() }
-        pendingClick = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.doubleClickWindow, execute: work)
+        // 바로 연다. 습관처럼 빠르게 두 번 누르면(0.25초) 둘째는 버린다(열렸다 바로 닫히지 않게)
+        guard event.timestamp - lastClick > 0.25 else { return }
+        lastClick = event.timestamp
+        delegate?.petClicked()
     }
-    static let doubleClickWindow: TimeInterval = 0.22
+    private var lastClick: TimeInterval = -1
+    /// 이만큼(pt) 움직여야 끌기. 누르다 손이 조금 떨려도 클릭으로 본다
+    static let dragSlop: CGFloat = 8
 
     override func rightMouseDown(with event: NSEvent) { delegate?.petRightClicked() }
     override func magnify(with event: NSEvent) { delegate?.petMagnified(event.magnification) }
-    private var pendingClick: DispatchWorkItem?
-    private var lastClickUp: TimeInterval = 0
 
     // MARK: 호버와 쓰다듬기
 
-    override func mouseEntered(with event: NSEvent) { delegate?.petHover(true) }
-    override func mouseExited(with event: NSEvent) {
-        lastRubX = nil
-        delegate?.petHover(false)
-    }
+    override func mouseEntered(with event: NSEvent) { hovering = true; delegate?.petHover(true) }
+    override func mouseExited(with event: NSEvent) { hoverEnded() }
 
     /// 버튼을 누르지 않고 좌우로 문지르면 쓰다듬기. 0.8초 안에 방향이 3번 바뀌면 인정.
     override func mouseMoved(with event: NSEvent) {

@@ -327,8 +327,8 @@ final class KeySwitcher {
 
     var hasPermission: Bool { CGPreflightListenEventAccess() }
     private(set) var running = false
-    private var tap: CFMachPort?
-    private var source: CFRunLoopSource?
+    private var tap: CFMachPort?, mouseTap: CFMachPort?
+    private var source: CFRunLoopSource?, mouseSource: CFRunLoopSource?
     /// 감지할 키마다 판정 하나(F31: 키보드별로 쓸 키가 다를 수 있다)
     private var judges: [SwitchJudge] = []
     private var devices: [KeyboardDevice] = []
@@ -381,9 +381,7 @@ final class KeySwitcher {
         if keys.contains(.capsLock), InternalKey.chosen { SystemShortcut.ensure(InternalKey.current) } else { SystemShortcut.restore() }
         judges = keys.map { SwitchJudge(key: $0, code: $0 == .capsLock ? capsCode : nil, longPressOn: SwitchOptions.longPressCaps) }
         InputSources.resetCache()
-        // 마우스 누름도 '다른 키'로 본다(⌘-클릭으로 전환되지 않게)
-        let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        let mask = types.reduce(0) { $0 | (1 << $1.rawValue) }
+        func mask(_ types: [CGEventType]) -> CGEventMask { types.reduce(0) { $0 | (1 << $1.rawValue) } }
         // F28: 손쉬운 사용 권한이 있으면 '거르는' 감지(사용자 결정 2026-11-06). 전환을 마친 뒤에 다음 글자가 앱에 가므로
         // 빠르게 칠 때 첫 글자가 이전 언어로 들어가는 일(씹힘)이 없다. 권한이 없으면 예전처럼 듣기만.
         filtering = AXIsProcessTrusted()
@@ -392,13 +390,23 @@ final class KeySwitcher {
             diag("감지할 키 %@, 키보드 %@", keys.map(\.rawValue).joined(separator: ","), devices.map { "\($0.name)(\($0.id))=\(Keyboards.effectiveKey($0.id, globalOn: Self.enabled, globalKey: Self.key)?.rawValue ?? "끔")" }.joined(separator: ", "))
             diag("시스템 단축키가 %@: %@", InternalKey.current.title, nativeSwitch ? "예(시스템에 맡김)" : "아니오")
         }
-        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: filtering ? .defaultTap : .listenOnly,
-                                        eventsOfInterest: CGEventMask(mask), callback: { _, type, event, refcon in
+        let callback: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let me = Unmanaged<KeySwitcher>.fromOpaque(refcon).takeUnretainedValue()
             let swallow = me.handle(type, event)
             return swallow ? nil : Unmanaged.passUnretained(event)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
+        }
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: filtering ? .defaultTap : .listenOnly,
+                                        eventsOfInterest: mask([.keyDown, .keyUp, .flagsChanged]), callback: callback, userInfo: me) else { return }
+        // 마우스 누름도 '다른 키'로 본다(⌘-클릭으로 전환되지 않게). 듣기만 한다: 거르는 감지에 넣으면 Tasky가 잠깐 멈출 때 다른 앱의 클릭까지 기다린다
+        if let m = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                     eventsOfInterest: mask([.leftMouseDown, .rightMouseDown, .otherMouseDown]), callback: callback, userInfo: me) {
+            mouseTap = m
+            mouseSource = CFMachPortCreateRunLoopSource(nil, m, -1)   // 밀렸을 때 ⌘ 뗌보다 클릭을 먼저 본다
+            CFRunLoopAddSource(CFRunLoopGetMain(), mouseSource, .commonModes)
+            CGEvent.tapEnable(tap: m, enable: true)
+        }
         KeyMapping.sync(true, devices: devices, capsOn: capsOn, fallback: keys.contains(.capsLock))
         tap = t
         source = CFMachPortCreateRunLoopSource(nil, t, 0)
@@ -417,8 +425,10 @@ final class KeySwitcher {
         flushQueue()   // 줄에 남은 키를 잃지 않게
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        tap = nil
-        source = nil
+        if let mouseTap { CGEvent.tapEnable(tap: mouseTap, enable: false); CFMachPortInvalidate(mouseTap) }
+        if let mouseSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), mouseSource, .commonModes) }
+        tap = nil; mouseTap = nil
+        source = nil; mouseSource = nil
         running = false
         KeyMapping.watchKeyboards(false)
         KeyMapping.sync(false, devices: [], capsOn: { _ in false }, fallback: false)
@@ -435,7 +445,7 @@ final class KeySwitcher {
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if Debug.isOn { diag("감지가 꺼졌다 다시 켬(\(type == .tapDisabledByTimeout ? "시간 초과" : "사용자 입력"))") }
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            for t in [tap, mouseTap].compactMap({ $0 }) { CGEvent.tapEnable(tap: t, enable: true) }
             return false
         }
         if event.getIntegerValueField(.eventSourceUserData) == Self.repostMark {   // 우리가 다시 보낸 키

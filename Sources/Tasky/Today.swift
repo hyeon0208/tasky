@@ -193,7 +193,25 @@ final class TodayCard: NSObject {
         panel.makeFirstResponder(entry.textView)
     }
 
-    @objc private func changed() { if panel != nil { rebuild() } }
+    /// 누르는 중에 줄을 새로 만들면 그 클릭이 사라진다. 손을 뗀 뒤에 다시 그린다
+    @objc private func changed() {
+        guard panel != nil else { return }
+        if waitingUp { return }
+        guard NSEvent.pressedMouseButtons & 1 != 0 else { rebuild(); return }
+        waitingUp = true
+        rebuildAfterUp()
+    }
+    private var waitingUp = false
+    private func rebuildAfterUp() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            if NSEvent.pressedMouseButtons & 1 != 0 { self.rebuildAfterUp(); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {   // 손 뗌이 줄에 먼저 닿게
+                self.waitingUp = false
+                if self.panel != nil { self.rebuild() }
+            }
+        }
+    }
     @objc private func themeChanged() {
         guard let panel else { return }
         panel.appearance = Theme.current.appearance

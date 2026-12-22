@@ -1010,6 +1010,30 @@ enum SelfTest {
             check(Sprite.headCrop(body: CGRect(x: 0, y: 0, width: 1, height: 1), size: 96).width == 96, "머리: 그림 밖으로 안 나감")
             check(Sprite.headPoints(cropPx: 48, slot: 26, backing: 2) == 24 && Sprite.headPoints(cropPx: 48, slot: 52, backing: 2) == 48 && Sprite.headPoints(cropPx: 48, slot: 26, backing: 1) == 26 && Sprite.headPoints(cropPx: 20, slot: 26, backing: 1) == 20, "알약 머리: 칸 안 정수 배율")
         }
+        // 클릭이 사라지지 않는지(2026-12-22)
+        do {
+            func ev(_ t: NSEvent.EventType, _ p: CGPoint, _ w: NSWindow, clicks: Int = 1) -> NSEvent {
+                NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+            }
+            _ = NSApplication.shared
+            var hits = 0
+            let card = CardButton(frame: CGRect(x: 0, y: 0, width: 100, height: 100)); card.onClick = { hits += 1 }
+            let p = FloatingPanel(size: card.frame.size); p.keyable = true; p.contentView = card
+            p.setFrameOrigin(CGPoint(x: -6000, y: -6000)); p.orderFrontRegardless()
+            check(!p.isKeyWindow, "클릭 검사: 아직 키 창이 아님")
+            p.sendEvent(ev(.leftMouseDown, CGPoint(x: 50, y: 50), p)); p.sendEvent(ev(.leftMouseUp, CGPoint(x: 50, y: 50), p))
+            check(hits == 1, "키 창이 아니어도 첫 클릭을 듣는다")
+            p.orderOut(nil)
+            // 곰은 얼굴에서만 커서·클릭을 받는다
+            let v = PetView(frame: CGRect(x: 0, y: 0, width: 96, height: 96)); v.character = Character(bundled: "bear"); v.peeking = true
+            let r = v.hitRect
+            check(r.width < 60 && r.height < 60 && r.width > 10, "곰이 듣는 곳은 얼굴 크기 \(r)")
+            check(v.hitTest(CGPoint(x: r.midX, y: r.midY)) === v && v.hitTest(CGPoint(x: r.maxX + 3, y: r.midY)) == nil && v.hitTest(CGPoint(x: r.midX, y: r.maxY + 3)) == nil, "얼굴 밖은 듣지 않음")
+            v.clipBelow = r.midY
+            check(v.hitTest(CGPoint(x: r.midX, y: r.midY - 3)) == nil, "독에 가린 부분은 듣지 않음")
+            v.setFrameSize(CGSize(width: 120, height: 120))
+            check(!v.trackingAreas.isEmpty && v.trackingAreas.allSatisfy { $0.rect == v.hitRect }, "커서 감지도 얼굴만(크기가 바뀌어도)")
+        }
         print(failures == 0 ? "selftest ok" : "selftest: \(failures) failed")
         return failures == 0 ? 0 : 1
     }

@@ -3,11 +3,16 @@ import Carbon
 
 // F13 설정 창: 위쪽 아이콘 탭 + 탭마다 한 화면. 근거: intent/F13-설정창-원형메뉴-디자인/
 
-struct SettingsTab {
+/// 내용은 그 탭을 처음 볼 때 만든다(열 때 모두 만들면 0.2~0.4초 멈췄다)
+final class SettingsTab {
     let id: String
     let title: String
     let symbol: String
-    let content: NSView
+    private let make: () -> NSView
+    private(set) lazy var content = make()
+    init(id: String, title: String, symbol: String, content: @autoclosure @escaping () -> NSView) {
+        self.id = id; self.title = title; self.symbol = symbol; make = content
+    }
 }
 
 /// 왼쪽 목록 + 오른쪽 내용(macOS 시스템 설정 모양, F19). 창 크기는 고정, 긴 내용은 오른쪽만 스크롤.
@@ -49,7 +54,8 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
         super.init(frame: CGRect(origin: .zero, size: Self.size))
         // F26 I: 맨 위 '처음' = 기능 카드(누르면 그 탭으로). 개발자·정보는 카드에 넣지 않는다
         let features = tabs.filter { $0.id != "debug" && $0.id != "about" }
-        self.tabs.insert(SettingsTab(id: "home", title: "처음", symbol: "square.grid.3x3.fill", content: homeCards(features)), at: 0)
+        let home = homeCards(features)
+        self.tabs.insert(SettingsTab(id: "home", title: "처음", symbol: "square.grid.3x3.fill", content: home), at: 0)
         // 왼쪽 목록
         let side = NSVisualEffectView(frame: CGRect(x: 0, y: 0, width: Self.sidebarWidth, height: Self.size.height))
         side.material = .sidebar
@@ -274,7 +280,7 @@ final class SettingsTabs: NSView, NSTableViewDataSource, NSTableViewDelegate {
                     d.font = .systemFont(ofSize: 11)
                     d.textColor = .secondaryLabelColor
                     d.lineBreakMode = .byWordWrapping
-                    d.maximumNumberOfLines = 2
+                    d.maximumNumberOfLines = 0   // 두 줄로 자르면 설명 끝이 사라졌다
                     d.preferredMaxLayoutWidth = width * 0.5
                 }
                 for v in [left, control] { v.translatesAutoresizingMaskIntoConstraints = false; line.addSubview(v) }

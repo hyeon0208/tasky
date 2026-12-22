@@ -259,7 +259,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             guard let self, self.dockPillWanted else { return }
             let m = NSEvent.mouseLocation
             let onPill = self.dockPill.map { $0.panel.isVisible && $0.panel.frame.insetBy(dx: -4, dy: -4).contains(m) } ?? false
-            if onPill || self.pet.frame.contains(m) { self.watchDockPillLeave(); return }   // 곰 창(커서 감지 영역과 같음)
+            // 얼굴(커서 감지 영역과 같음)부터 알약 아래까지. Dock이 숨어 곰이 내려가도 알약으로 가는 길이 끊기지 않게
+            var way = self.petView.hitRect.offsetBy(dx: self.pet.frame.minX, dy: self.pet.frame.minY)
+            if let pill = self.dockPill?.panel, pill.isVisible { way.size.height = max(way.height, pill.frame.minY - way.minY) }
+            if onPill || way.contains(m) { self.watchDockPillLeave(); return }
             self.dockPillWanted = false
             self.updateDockPill()
         }
@@ -533,14 +536,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.react(calm)
     }
 
-    /// F27 피드백: 두 번 누르기 → 오늘 카드. F34: 누를 때 만세 동작은 뺐다(사용자 결정 2026-12-05, 방해됨)
-    func petDoubleClicked() {
-        touched()
-        stopMoving()
-        if petView.island?.expanded == true { place(animated: false) }
-        openToday()
-    }
-
     /// F34: 오른쪽 클릭 = 세로 메뉴(사용자 결정 2026-12-05)
     func petRightClicked() {
         if !DrawerStore.shared.pinned, drawer != nil { closeDrawer() }
@@ -569,7 +564,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         menuGroups.joined().first { $0.id == id }?.action?() ?? openToday()
     }
 
-    /// 오늘 카드(세로 메뉴·두 번 누르기·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
+    /// 오늘 카드(세로 메뉴·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
     private func openToday(typing: Bool = false) {
         FirstUse.mark(typing ? .write : .today)
         stopWalk()   // 카드가 걷는 펫을 따라 움직이지 않게
@@ -1070,10 +1065,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                  hint("메뉴 막대만: 곰을 숨기고 화면 맨 위 메뉴 막대에 할 일 수·다음 일정을 보여 줘요. 기능은 메뉴 막대 아이콘에서 써요.")],
                 [label("곰 누르기"), popup(ClickAction.choices.map(\.title), selected: ClickAction.choices.firstIndex { $0.id == ClickAction.current } ?? 0) {
                     ClickAction.current = ClickAction.choices[$0].id },
-                 hint("왼쪽 한 번 누르면 할 일. 오른쪽 클릭은 늘 메뉴, 두 번 누르기는 투데이뷰예요.")],
+                 hint("왼쪽으로 눌렀을 때 열 것을 골라요. 오른쪽 클릭은 늘 메뉴예요.")],
             ])])),
             SettingsTab(id: "pet", title: "캐릭터", symbol: "pawprint", content: SettingsTabs.grid([(DockOnly.on ? nil : "이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", (DockOnly.on ? [] : [
-                [NSView(), CharacterPicker(Self.characters.map { ($0.0, $0.0 == "bear" ? "곰 (기본)" : $0.1) }, selected: characterName) { [weak self] in self?.characterName = $0 }],
+                [NSView(), CharacterPicker(Self.characters.map { ($0.0, $0.0 == "bear" ? "곰 (기본)" : $0.1) }, selected: self.characterName) { [weak self] in self?.characterName = $0 }],
             ]) + [
                 [label("크기"), sizeRow],
             ]), (DockOnly.on ? nil : "모든 펫에 적용", [
@@ -1115,14 +1110,14 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
                 [NSView(), restoreButton],
                 ]),
             ])),
-            SettingsTab(id: "clipboard", title: "클립보드", symbol: "doc.on.clipboard", content: clipboardSettings()),
-            SettingsTab(id: "snap", title: "창 정리", symbol: "rectangle.split.2x1", content: snapSettings()),
-            SettingsTab(id: "capture", title: "화면 캡처", symbol: "camera.viewfinder", content: captureSettings()),
-            SettingsTab(id: "tasks", title: "할 일·일정", symbol: "checklist.checked", content: taskSettings()),
-            SettingsTab(id: "awake", title: "잠 안 자기", symbol: "cup.and.saucer", content: awakeSettings()),
+            SettingsTab(id: "clipboard", title: "클립보드", symbol: "doc.on.clipboard", content: self.clipboardSettings()),
+            SettingsTab(id: "snap", title: "창 정리", symbol: "rectangle.split.2x1", content: self.snapSettings()),
+            SettingsTab(id: "capture", title: "화면 캡처", symbol: "camera.viewfinder", content: self.captureSettings()),
+            SettingsTab(id: "tasks", title: "할 일·일정", symbol: "checklist.checked", content: self.taskSettings()),
+            SettingsTab(id: "awake", title: "잠 안 자기", symbol: "cup.and.saucer", content: self.awakeSettings()),
         ] + (Debug.isOn ? [SettingsTab(id: "debug", title: "개발자", symbol: "hammer", content: {
                 let d = DebugTab()
-                settingsKeepAlive.append(d)
+                self.settingsKeepAlive.append(d)
                 return d
             }())] : []) + [
             SettingsTab(id: "about", title: "정보", symbol: "info.circle", content: SettingsTabs.grid([(nil, [
@@ -1158,13 +1153,17 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         }
         settingsTabs = tabView
         let size = tabView.frame.size
-        let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: size))
-        effect.material = .hudWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
-        effect.layer?.masksToBounds = true
-        effect.addSubview(tabView)
+        // 불투명한 바탕(사용자 결정 2026-12-22): 흐림 재질은 배경화면에 따라 글이 안 보였다
+        let back = NSBox(frame: CGRect(origin: .zero, size: size))
+        back.boxType = .custom
+        back.titlePosition = .noTitle
+        back.borderWidth = 0
+        back.fillColor = .windowBackgroundColor
+        back.contentViewMargins = .zero
+        back.wantsLayer = true
+        back.layer?.cornerRadius = 12
+        back.layer?.masksToBounds = true
+        back.contentView = tabView
 
         let v = (pet.isVisible ? screen : NSScreen.main ?? screen).visibleFrame
         // 알약은 접힌 크기 기준(펼친 채 열어도 접히면 붙어 있게)
@@ -1182,8 +1181,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let panel = FloatingPanel(size: size)
         panel.keyable = true
         panel.setFrame(CGRect(origin: origin, size: size), display: false)
-        panel.contentView = effect
+        panel.contentView = back
+        panel.hasShadow = true
         panel.orderFrontRegardless()
+        panel.makeKey()   // 켜진 스위치가 색으로 보이고 첫 클릭부터 듣는다
         settingsPanel = panel
         if pet.isVisible { follow(panel) }
         // 바깥(다른 앱)을 클릭하면 닫는다
@@ -1277,15 +1278,20 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             f.font = .systemFont(ofSize: 11); f.textColor = .secondaryLabelColor; f.preferredMaxLayoutWidth = 320
             return f
         }
-        let status = note("")
+        let status = note("확인하는 중이에요.")
         let remove = ClosureButton("권한 제거") {}
+        remove.isHidden = true
         var after: () -> Void = {}
         let lid = SettingsTabs.toggle(Awake.lidAwake) { on in Awake.setLidAwake(on); after() }
         func refresh() {
-            let ok = LidSleep.installed
-            status.stringValue = ok ? "관리자 권한이 설치되어 있어요(뚜껑 막기 명령 두 개만)." : "처음 켤 때 관리자 암호를 한 번 물어요."
-            remove.isHidden = !ok
             lid.state = Awake.lidAwake ? .on : .off
+            DispatchQueue.global(qos: .userInitiated).async {   // sudo로 확인해서 느리다. 화면을 멈추지 않게 뒤에서
+                let ok = LidSleep.installed
+                DispatchQueue.main.async {
+                    status.stringValue = ok ? "관리자 권한이 설치되어 있어요(뚜껑 막기 명령 두 개만)." : "처음 켤 때 관리자 암호를 한 번 물어요."
+                    remove.isHidden = !ok
+                }
+            }
         }
         after = refresh
         remove.handler = { Awake.removePermission(); refresh() }
