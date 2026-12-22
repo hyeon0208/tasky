@@ -52,9 +52,6 @@ enum Sprite {
         case .pendulum: return [Anim(path: x, values: [-p, p], duration: 1.2, forever: true)]
         case .shake: return [Anim(path: x, values: [0, -2 * p, 2 * p, -2 * p, 2 * p, -p, p, 0], duration: 0.5)]
         case .squish: return [Anim(path: y, values: [0, -2 * p, 0], duration: 0.4)]
-        case .chew: return [Anim(path: y, values: [0, -p], duration: 0.56, forever: true)]
-        case .stretch: return [Anim(path: y, values: [0, p], duration: 1, forever: true)]
-        case .walk: return [Anim(path: y, values: [0, p], duration: 0.3, forever: true)]
         }
     }
 

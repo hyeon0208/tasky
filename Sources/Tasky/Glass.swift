@@ -22,25 +22,49 @@ enum RingOrder {
 /// macOS 26 이상에만 있는 시스템 유리. 지금 SDK(15)에는 없어 이름으로 찾는다.
 let systemGlass = NSClassFromString("NSGlassEffectView") as? NSView.Type
 
-/// F34 테마 2개: 어두운(기본, 검은 유리·흰 글자) / 밝은(흰 유리·검은 글자). 알약 바·오늘 카드(뒤에 메뉴·작업 보드)에 같이 쓴다.
+/// 화면 색: 어두운 / 밝은 / 시스템 따라가기. 앱 전체에 `NSApp.appearance`로 한 번에 적용한다.
 enum Theme: String, CaseIterable {
-    case dark, light
+    case dark, light, system
     static let key = "theme"
     static let changedNote = Notification.Name("TaskyThemeChanged")
-    static var current: Theme {
+    /// 사용자가 고른 값
+    static var choice: Theme {
         get { Theme(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .dark }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: key)
-            NotificationCenter.default.post(name: changedNote, object: nil)
+            apply()
         }
     }
-    var title: String { self == .dark ? "어두운" : "밝은" }
-    var appearance: NSAppearance? { NSAppearance(named: self == .dark ? .darkAqua : .aqua) }
-    /// 시스템 유리 위 틴트. liquid-glass 스킬 B: 틴트는 엷게(뒤가 비쳐야 유리로 읽힘). 밝은 = 없음, 어두운 = 검정 15%
-    var tint: NSColor? { self == .dark ? NSColor(white: 0, alpha: 0.15) : nil }
+    /// 지금 보이는 색(dark 아니면 light)
+    static var current: Theme {
+        choice == .system ? (Style.isDark(NSApplication.shared.effectiveAppearance) ? .dark : .light) : choice
+    }
+    /// 고른 값이 없을 때 처음 한 번 저장할 값: 이미 쓰던 사람은 지금까지의 기본값(어두운), 새 사용자는 시스템 따라가기
+    static func initial(saved: String?, usedBefore: Bool) -> Theme? { saved == nil ? (usedBefore ? .dark : .system) : nil }
+    private static func apply() {
+        NSApp.appearance = choice.appearance
+        NotificationCenter.default.post(name: changedNote, object: nil)
+    }
+    private static var watching: [Any] = []
+    /// 앱을 켤 때 한 번: 화면 색을 적용하고, 시스템 색이나 접근성 설정이 바뀌면 열린 창에 알린다
+    static func start() {
+        apply()
+        watching = [
+            NSApp.observe(\.effectiveAppearance) { _, _ in
+                DispatchQueue.main.async { if choice == .system { NotificationCenter.default.post(name: changedNote, object: nil) } }
+            },
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { _ in
+                NotificationCenter.default.post(name: changedNote, object: nil)
+            },
+        ]
+    }
+    var title: String { switch self { case .dark: "어두운"; case .light: "밝은"; case .system: "시스템 따라가기" } }
+    var appearance: NSAppearance? { self == .system ? nil : NSAppearance(named: self == .dark ? .darkAqua : .aqua) }
+    /// 시스템 유리 위 틴트 55%: 흰 배경 위 흰 글도 4.5:1을 넘는다(design.md '색 토큰')
+    var tint: NSColor { NSColor(white: self == .dark ? 0 : 1, alpha: 0.55) }
     /// NSGlassEffectView style: 둘 다 clear(1). regular(0)는 어두운 바탕 위에서 회색 판으로 보였다(2026-12-04 캡처)
     var glassStyle: Int { 1 }
-    var ink: NSColor { self == .dark ? .white : NSColor(white: 0.1, alpha: 1) }
+    var ink: NSColor { Style.solid ? Style.rgb(Style.hex(.ink)[(self == .dark ? 1 : 0) + (Style.moreContrast ? 2 : 0)]) : self == .dark ? .white : NSColor(white: 0.1, alpha: 1) }
     /// 스킬 B 림 라이트(inset 1px 1px)·반대쪽 옅은 림(inset -1px -1px)·135° 광택 시작 세기
     var rim: CGFloat { self == .dark ? 0.35 : 0.6 }
     var sheen: CGFloat { self == .dark ? 0.10 : 0.22 }
@@ -55,6 +79,9 @@ final class LiquidGlassView: NSView {
     private let rimLight = CAShapeLayer(), rimDark = CAShapeLayer(), clip = CAShapeLayer()
     var cornerRadius: CGFloat { didSet { if cornerRadius != oldValue { needsLayout = true } } }
     var theme: Theme { didSet { if theme != oldValue { applyTheme() } } }
+    /// '투명도 줄이기'·'대비 높이기'면 유리 대신 이 불투명 바탕
+    private let solid = SolidView(frame: .zero, cornerRadius: 0)
+    private var note: Any?
 
     init(frame: CGRect, cornerRadius: CGFloat, theme: Theme) {
         self.cornerRadius = cornerRadius
@@ -73,6 +100,8 @@ final class LiquidGlassView: NSView {
         wantsLayer = true
         base.autoresizingMask = [.width, .height]
         addSubview(base)
+        solid.frame = bounds
+        addSubview(solid)
         let over = NSView(frame: bounds)   // 광택·림은 유리 위 층
         over.autoresizingMask = [.width, .height]
         over.wantsLayer = true
@@ -87,16 +116,25 @@ final class LiquidGlassView: NSView {
         }
         addSubview(over)
         applyTheme()
+        note = NotificationCenter.default.addObserver(forName: Theme.changedNote, object: nil, queue: .main) { [weak self] _ in
+            self?.theme = .current
+            self?.applyTheme()   // 색이 같아도 접근성 설정이 바뀌었을 수 있다
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit { if let note { NotificationCenter.default.removeObserver(note) } }
 
     private func applyTheme() {
         appearance = theme.appearance
+        base.isHidden = Style.solid
+        solid.isHidden = !Style.solid
+        [sheenLayer, rimLight, rimDark].forEach { $0.isHidden = Style.solid }
         if systemGlass != nil {
             base.setValue(theme.glassStyle, forKey: "style")
             base.setValue(theme.tint, forKey: "tintColor")
         } else if let v = base as? NSVisualEffectView {
             v.material = theme == .dark ? .hudWindow : .popover
+            v.layer?.backgroundColor = theme.tint.cgColor
         }
         sheenLayer.colors = [NSColor(white: 1, alpha: theme.sheen).cgColor, NSColor(white: 1, alpha: 0).cgColor]
         rimLight.fillColor = NSColor(white: 1, alpha: theme.rim).cgColor
@@ -108,6 +146,7 @@ final class LiquidGlassView: NSView {
         super.layout()
         let b = bounds, r = min(cornerRadius, b.width / 2, b.height / 2)
         if systemGlass != nil { base.setValue(r, forKey: "cornerRadius") } else { base.layer?.cornerRadius = r }
+        solid.layer?.cornerRadius = r
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let shape = CGPath(roundedRect: b, cornerWidth: r, cornerHeight: r, transform: nil)
         sheenLayer.frame = b

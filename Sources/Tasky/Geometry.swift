@@ -317,15 +317,43 @@ enum SelfTest {
             check(running > before && timers() == before, "펫 들여보내기: 타이머 모두 멈춤 \(before)→\(running)→\(timers())")
         }
 
-        // 설정은 정한 탭(마지막 탭·'캐릭터 바꾸기…')으로 열린다. 늘 '처음'이 열리던 것(2026-12-21)
+        // 설정: 2.1.0의 탭 이름 11개가 모두 화면을 열고, '설정 옮김 표'의 항목이 새 자리에 모두 있다
         do {
             let d = UserDefaults.standard, saved = d.object(forKey: "settingsTab")
-            for id in ["general", "tasks", "about"] {
-                SettingsTabs.openNext(id)
-                _ = SettingsTabs(tabs: ["general", "pet", "tasks", "about"].map { SettingsTab(id: $0, title: $0, symbol: "gear", content: NSView()) }) {}
-                check(d.string(forKey: "settingsTab") == id, "설정 열 탭: \(id) → \(d.string(forKey: "settingsTab") ?? "-")")
+            for (old, now) in [("home", "general"), ("general", "general"), ("pet", "pet"), ("keyboard", "keyboard"), ("clipboard", "clipboard"), ("snap", "snap"), ("capture", "capture"), ("tasks", "tasks"), ("awake", "awake"), ("about", "about"), ("debug", Debug.isOn ? "debug" : "general")] {
+                d.set(old, forKey: "settingsTab"); check(SettingsWindow.page == now, "설정 옛 탭 \(old) → \(SettingsWindow.page)")
             }
             d.set(saved, forKey: "settingsTab")
+            let s = SettingsWindow.shared
+            func rows(_ id: String) -> [SettingsWindow.Row] { s.groups(id).flatMap(\.rows) }
+            let want: [String: [String]] = [
+                "general": ["로그인할 때 Tasky 열기", "보이는 방식", "곰을 누르면"], "pet": ["크기", "곰 머리 위 정보", "펼쳐지는 속도", "화면 색"],
+                "tasks": ["할 일 쓰기", "새 할 일을 넣을 목록", "새 카테고리", "일정 쓰기", "새 일정을 넣을 캘린더", "남은 할 일 알려 주기", "알릴 때 소리", "알려 줄 간격"],
+                "tool": SettingsWindow.tools.map(\.title) + ["기능 찾기", "폴더 서랍"],
+                "keyboard": ["한 키로 한영 바꾸기", "쓸 키", "길게 눌러 대문자 고정", "한영을 바꿔도 대문자 고정 유지", "여기서 쳐 보기", "꾹 누르고 반복이 시작될 때까지", "반복 간격", "미리보기", "키 반복을 처음 값으로", "한영 전환에 쓰는 숨은 키"],
+                "clipboard": ["복사한 기록 켜기", "기록 열기", "최대 기록 수", "복사하면 곰이 받아 들기", "기록 지우기"],
+                "snap": ["창 크기 맞추기 켜기", "화면 끝으로 끌어 맞추기"] + SnapAction.allCases.map(\.title),
+                "capture": ["화면 캡처 단축키 켜기", "저장 폴더"] + CaptureMode.allCases.map(\.title), "awake": ["Mac 계속 켜 두기", "기본 시간", Awake.lidTitle, "배터리가 적으면 풀기"],
+                "about": ["입력 모니터링", "손쉬운 사용", "화면 기록", "미리 알림", "캘린더", "집중 모드 상태", "Mac의 개인정보 보호 설정", "투데이뷰", "기능 찾기", "메뉴 막대의 첫 설명", "버전", "문의", "저장 위치"],
+            ]
+            for (id, names) in want { let have = Set(rows(id).map(\.title)); for n in names { check(have.contains(n), "설정 \(id): \(n)") } }
+            check(rows("pet")[1].controls.count == 1 && Set(SettingsWindow.snapGroups.flatMap(\.1)).count == SnapAction.allCases.count, "설정: 창 크기 단축키 묶음에 빠진 것 없음")
+        }
+
+        // 화면에 보이는 글에 옛 이름이 없다(기능 찾기의 옛 이름 찾기 낱말은 화면에 보이지 않아 뺀다)
+        do {
+            var texts = Actions.all.flatMap { [$0.title, $0.sub] } + Actions.subs.map(\.title) + ClickAction.choices.map(\.title) + AppShortcut.allCases.map(\.title)
+            texts += Actions.menuGroups(petTitle: "들여보내기") { _ in }.flatMap { $0 }.map(\.title)
+            texts += SnapAction.allCases.map(\.title) + CaptureMode.allCases.map(\.title) + InfoMode.allCases.map(\.title) + Awake.choices.map(\.title) + [Awake.lidTitle]
+            for p in SettingsWindow.pages.map(\.id) + SettingsWindow.tools.map(\.id) where p != "debug" {
+                for g in SettingsWindow.shared.groups(p) {
+                    texts += [g.title, g.help] + g.rows.flatMap { r in [r.title, r.note] + r.controls.flatMap { ($0 as? NSPopUpButton)?.itemTitles ?? [($0 as? NSButton)?.title ?? ($0 as? NSTextField)?.stringValue ?? ""] } }
+                }
+            }
+            for old in ["작업 보드", "작업 중", "빠른 실행", "클립보드", "창 정리", "잠 안 자기", "깨어 있기", "배터리 보호", "영원히", "정보 보기", "펼침 지연", "테마", "최대화", "펫", "캐릭터"] {
+                check(!texts.contains { $0.contains(old) }, "옛 이름이 화면에 남음: \(old) \(texts.filter { $0.contains(old) })")
+            }
+            check(texts.count > 150, "옛 이름 검사: 글을 모으지 못함 \(texts.count)")
         }
 
         // F11 반응 표와 판정
@@ -708,23 +736,32 @@ enum SelfTest {
             check(kind("모레 장보기") == ("장보기", d(11, 5), .event), "입력 분류: 날짜만 = 일정(하루 종일)")
             check(kind("책 읽기") == ("책 읽기", nil, .today) && kind("마감 정리하기").2 == .today, "입력 분류: 날짜 없음 = 오늘 할 일(마감 말만 있어도)")
             check(kind("오늘 책 읽기") == ("책 읽기", d(11, 3), .today) && kind("오늘 5시 회의").2 == .event && kind("오늘까지 보고서").2 == .deadline, "입력 분류: 시각 없는 오늘 = 오늘 할 일")
-            let written = TaskItem(id: "w", title: "책 읽기", date: d(11, 3), hasTime: false, isEvent: false)
-            check(TodayList.make(items: [written], category: { _ in nil }, now: now, calendar: cal).rows.map(\.id) == ["w"], "투데이뷰에 적은 오늘 할 일은 오늘 칸에 보인다")
             check(kind("11/20 마감").0 == "마감", "입력 분류: 마감만 쓴 제목은 남김")
             check(EntryKind.deadline.toggled(dated: true) == .event && EntryKind.event.toggled(dated: true) == .deadline && EntryKind.today.toggled(dated: true) == .event
                   && EntryKind.today.toggled(dated: false) == .queue && EntryKind.queue.toggled(dated: false) == .today, "입력 칩 Tab: 할 일 ↔ 일정, 오늘 ↔ 보드")
 
             let m = TaskQueue.workingMark
-            check(TaskQueue.setWorking(nil, true) == m && TaskQueue.setWorking("", true) == m && TaskQueue.setWorking("메모", true) == m + "\n메모", "작업 중 켜기: 메모 첫 줄에 넣음")
             check(TaskQueue.isWorking(m + "\n메모") && TaskQueue.isWorking(m) && !TaskQueue.isWorking("메모\n" + m) && !TaskQueue.isWorking(nil), "작업 중 판정: 첫 줄만")
-            check(TaskQueue.setWorking(m + "\n메모\n둘째", false) == "메모\n둘째" && TaskQueue.setWorking(m, false) == nil && TaskQueue.setWorking(m + "\n", false) == nil, "작업 중 끄기: 첫 줄만 빼고 나머지 그대로")
-            check(TaskQueue.setWorking("메모", false) == "메모" && TaskQueue.setWorking(m + "\n메모", true) == m + "\n메모", "작업 중: 이미 그 상태면 메모를 건드리지 않음")
-            check(TaskQueue.canStart(working: 7) && !TaskQueue.canStart(working: 8), "작업 중 8개 한도")
-            // 연달아 꺼낼 때(어제 못 끝낸 일 가져오기): 다시 읽기 전에도 방금 바꾼 것을 센다. 저장하지 않는다
-            let refs = (0..<10).map { _ in EKReminder(eventStore: TaskStore.shared.store) }
-            let snap = refs.enumerated().map { TaskItem(id: "\($0)", title: "", date: nil, hasTime: false, isEvent: false, ref: $1) }
-            for r in refs where TaskQueue.canStart(working: TaskQueue.workingCount(snap)) { r.notes = TaskQueue.setWorking(r.notes, true) }
-            check(refs.filter { TaskQueue.isWorking($0.notes) }.count == 8 && snap.allSatisfy { !$0.working }, "작업 중 한도: 연달아 꺼내도 8개")
+            check(TaskQueue.clearMark(m + "\n메모\n둘째") == "메모\n둘째" && TaskQueue.clearMark(m) == nil && TaskQueue.clearMark(m + "\n") == nil && TaskQueue.clearMark("메모") == "메모" && TaskQueue.clearMark(nil) == nil, "작업 중 표시 빼기: 첫 줄만 빼고 나머지 그대로")
+            // 옮기기: 저장하지 않는 할 일로 본다
+            do {
+                func rem(_ note: String?, due: DateComponents? = nil) -> EKReminder { let r = EKReminder(eventStore: TaskStore.shared.store); r.notes = note; r.dueDateComponents = due; return r }
+                let today = DateComponents(year: 2026, month: 12, day: 22), past = DateComponents(year: 2026, month: 12, day: 1), next = DateComponents(year: 2026, month: 12, day: 30, hour: 9)
+                let undated = rem(m), old = rem(m + "\n긴 메모\n둘째 줄", due: past), future = rem(m, due: next), plain = rem("그냥 메모"), locked = rem(m)
+                let list = [undated, old, future, plain, locked]
+                struct Fail: Error {}
+                var noted: [String] = [], tries = 0
+                func run(failAt: Int? = nil) -> (moved: Int, left: Int) {
+                    TaskStore.moveMarked(list, today: today, canEdit: { $0 !== locked }, note: { noted = $0 }, save: { _ in tries += 1; if tries == failAt { throw Fail() } })
+                }
+                let first = run(failAt: 2)
+                check(first == (2, 1) && noted.count == 3 && old.notes == m + "\n긴 메모\n둘째 줄" && old.dueDateComponents?.day == 1, "옮기기: 저장에 실패한 것은 표시를 남겨 다음에 다시 한다 \(first)")
+                let second = run()
+                check(second == (1, 0) && run() == (0, 0), "옮기기: 다시 하면 남은 것만, 두 번 해도 같은 결과 \(second)")
+                check(undated.dueDateComponents?.day == 22 && undated.dueDateComponents?.hour == nil && undated.notes == nil && old.dueDateComponents?.day == 1 && old.notes == "긴 메모\n둘째 줄"
+                      && future.dueDateComponents?.day == 30 && future.dueDateComponents?.hour == 9 && plain.notes == "그냥 메모" && plain.dueDateComponents == nil, "옮기기: 날짜 없는 일에만 오늘 날짜, 메모의 다른 줄은 그대로")
+                check(locked.notes == m && locked.dueDateComponents == nil, "옮기기: 고칠 수 없는 목록은 건드리지 않는다")
+            }
             check([0, 1, 4, 5, 6, 9].map { TaskPriority(ek: $0) } == [.normal, .high, .high, .normal, .low, .low] && TaskPriority.allCases.map(\.ek) == [1, 5, 9], "우선순위 매핑(0 = 보통)")
 
             func q(_ id: String, _ list: String?, _ p: TaskPriority = .normal, date: Date? = nil, working: Bool = false) -> TaskItem {
@@ -736,10 +773,6 @@ enum SelfTest {
             check(s.queue["A"]?.map(\.id) == ["a1"] && s.queue["B"]?.map(\.id) == ["b1"] && s.new.map(\.id) == ["기본", "시리"], "큐·새 할 일: 날짜 없는 것만, 카테고리 아닌 목록 = 새 할 일")
             let col = TaskQueue.column([q("x", "A"), q("y", "A", .high), q("z", "A"), q("w", "A", .low)], order: ["없어진", "z", "x"])
             check(col.map(\.id) == ["y", "z", "x", "w"], "열 순서: 우선순위 칸 → 저장한 순서(없어진 ID 버림) \(col.map(\.id))")
-            let cols: [(category: String, items: [TaskItem])] = [("A", [q("a1", "A")]), ("B", []), ("C", [q("c1", "C"), q("c2", "C")])]
-            check(TaskQueue.recommend(columns: cols, working: [q("w", "A", working: true)])?.id == "c1", "추천: 자리가 빈 카테고리의 맨 위(빈 열은 건너뜀)")
-            check(TaskQueue.recommend(columns: cols, working: [q("w", "A", working: true), q("v", "C", working: true)])?.id == "a1", "추천: 다 차 있으면 앞 카테고리 맨 위")
-            check(TaskQueue.recommend(columns: [("A", [q("a", "A", working: true)])], working: []) == nil, "추천: 작업 중인 것은 추천하지 않음")
             let dl = [q("h", "A", .high), q("n1", "A"), q("n2", "A"), q("l", "A", .low)]
             check(TaskQueue.dropPriority(dl, at: 0, keep: .low) == .high && TaskQueue.dropPriority(dl, at: 2, keep: .low) == .normal
                   && TaskQueue.dropPriority(dl, at: 4, keep: .high) == .low && TaskQueue.dropPriority([], at: 0, keep: .low) == .low, "보드 놓기 우선순위: 위 항목, 맨 위면 아래, 빈 열은 그대로")
@@ -748,6 +781,31 @@ enum SelfTest {
             check(Set(AppShortcut.allCases.map { "\($0.key.code)-\($0.key.mods)" }).count == AppShortcut.allCases.count, "단축키 4개 서로 다름")
             check(TaskQueue.dropOrder(["a", "b", "c"], moving: "a", at: 2) == ["b", "c", "a"] && TaskQueue.dropOrder(["a", "b"], moving: "x", at: 9) == ["a", "b", "x"], "보드 놓기 순서")
             check(TaskQueue.defaultMatch([("1", "생활"), ("2", "개발"), ("3", "미리 알림"), ("4", "일")]) == ["4", "2", "1"], "카테고리 기본 연결: 같은 이름 목록(개발 → 개발/프로젝트)")
+        }
+        // 오늘 할 일(window-redesign 3단계)
+        do {
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
+            func d(_ day: Int, _ h: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h))! }
+            let now = d(22, 15)
+            func t(_ id: String, _ date: Date?, time: Bool = false, list: String? = nil, _ p: TaskPriority = .normal, event: Bool = false, done: Bool = false) -> TaskItem {
+                TaskItem(id: id, title: id, date: date, hasTime: time, isEvent: event, done: done, listID: list, priority: p)
+            }
+            func make(_ i: [TaskItem], _ order: [String] = [], queue: [String: [String]] = [:]) -> TodayTasks { .make(items: i, order: order, categories: ["A", "B"], queueOrder: queue, now: now, calendar: cal) }
+            let all = make([t("낮음", d(22), list: "A", .low), t("b", d(22), list: "B"), t("a", d(22), list: "A"), t("높음", d(22), .high), t("어제 마감", d(21, 18), time: true, list: "B", .high),
+                            t("7일", d(15), .low), t("8일", d(14)), t("마감", d(22, 18), time: true), t("지난 마감", d(22, 11), time: true), t("회의", d(22, 14), time: true, event: true),
+                            t("종일", d(22), event: true), t("내일", d(23)), t("날짜 없음", nil), t("끝냄", d(22), done: true)])
+            check(all.list.map(\.id) == ["어제 마감", "높음", "a", "b", "낮음", "7일"], "오늘 할 일: 우선순위, 카테고리 순, 어제 놓친 마감, 7일째까지 \(all.list.map(\.id))")
+            check(all.timed.map(\.id) == ["종일", "지난 마감", "회의", "마감"] && all.old.map(\.id) == ["8일"], "시간이 정해진 일 시각순, 8일째는 오래된 할 일")
+            check(all.count == 8 && all.top?.id == "어제 마감" && all.todos.map(\.id).suffix(2) == ["지난 마감", "마감"], "개수·⌘ 숫자: 일정과 오래된 할 일은 빼고 위에서부터")
+            check(make([t("a", d(22), list: "A"), t("b", d(22), list: "B"), t("c", d(22), .high), t("n", d(22), list: "A")], ["b", "a", "없어진"]).list.map(\.id) == ["c", "b", "a", "n"], "끌어 정한 순서는 같은 우선순위 안에서만, 새 일은 뒤")
+            check(make([t("늦은", d(22, 18), time: true, .high), t("이른", d(22, 11), time: true), t("일정", d(22, 9), time: true, event: true)]).top?.id == "이른", "마감만 남으면 가장 이른 것이 맨 위")
+            let und = [t("새", nil), t("b", nil, list: "B"), t("a1", nil, list: "A"), t("a2", nil, list: "A")]
+            check(make(und).suggestion?.id == "a1" && make(und, queue: ["A": ["a2", "a1"]]).suggestion?.id == "a2" && make(und + [t("높", nil, list: "B", .high)]).suggestion?.id == "높" && make([t("8일", d(14))]).suggestion == nil,
+                  "추천: 우선순위 → 카테고리 → 끌어 정한 순서")
+            check(make([t("8일", d(14))]).count == 0, "오래된 할 일만 남으면 다 끝냄")
+            check(TodayTasks.sinceText(t("x", d(21, 23), time: true), now: now, calendar: cal) == "어제부터" && TodayTasks.sinceText(t("x", d(18)), now: now, calendar: cal) == "12/18부터"
+                && TodayTasks.sinceText(t("x", d(22)), now: now, calendar: cal) == nil, "'어제부터'·'12/18부터'")
+            check(TodayTasks.clearBlock(hasTime: true, repeats: false) != nil && TodayTasks.clearBlock(hasTime: false, repeats: true) != nil && TodayTasks.clearBlock(hasTime: false, repeats: false) == nil, "오늘에서 빼기: 시각이 있거나 되풀이하면 거절")
         }
         // F34 세로 메뉴(8단계): 여는 방향·화면 안·숫자 키
         do {
@@ -764,58 +822,115 @@ enum SelfTest {
             check(r.maxX == 1284 && r.minY == 8, "메뉴: 오른쪽은 왼쪽으로, 아래 끝 안 \(r)")
             let f = MenuPlace.frame(spot: .free, body: CGRect(x: 700, y: 700, width: 80, height: 80), size: sz, in: v)
             check(f.maxY == 694, "메뉴: 바탕화면 펫은 위가 모자라면 아래로 \(f)")
+            check(ClickAction.choices.allSatisfy { $0.id == ClickAction.menu || Actions.clicks[$0.id].map(Actions.known.contains) == true }, "곰 누르기: 고를 수 있는 값마다 동작이 있다(메뉴에서 뺀 서랍·캡처 포함)")
+            check(RingOrder.apply(saved: ["quickrun", "drawer", "settings", "capture", "awake", "pet"], ids: Actions.menu[1]) == ["quickrun", "away", "settings", "awake", "pet"], "메뉴 순서: 없어진 칸은 건너뛰고 자리 비움 표시는 기능 찾기 다음")
+            // 시간 뒤 잠자기
+            let z = Date(timeIntervalSinceReferenceDate: 800_000_000)
+            func st(_ left: TimeInterval, _ moved: CGFloat = 0) -> SleepTimer.Step { SleepTimer.step(end: z.addingTimeInterval(left), now: z, moved: moved) }
+            check(st(61, 500) == .wait && st(60) == .warn && st(30, 120) == .warn && st(30, 121) == .cancel && st(0) == .sleep && st(-5) == .sleep && st(-31) == .missed, "Mac 잠자기: 1분 전 알림, 120 넘게 움직이면 취소, 자다 깬 뒤엔 다시 안 재움")
+            check(SleepTimer.step(end: z.addingTimeInterval(-5), now: z, moved: 0, warned: false) == .missed, "Mac 잠자기: 미리 알리지 못했으면 재우지 않는다")
+            var pi = PillInfo.make(today: TodayTasks(), done: nil, now: z, focusEnd: z.addingTimeInterval(600), mac: ("Mac 잠자기까지 30분", false))
+            check(pi.tint == .focus && PillDraw.offRect(pi, in: CGRect(x: 0, y: 0, width: 300, height: 80), expanded: true, short: false) != nil, "알약: 집중이 먼저, 펼치면 끄기")
+            pi = .make(today: TodayTasks(), done: nil, now: z, focusEnd: z.addingTimeInterval(600), mac: ("1분 뒤 Mac이 잠들어요", true))
+            check(pi.tint == .mac && pi.title.hasPrefix("1분 뒤"), "알약: 1분 전 알림이 집중보다 먼저")
+            // 알림 예약
+            var lc = Calendar(identifier: .gregorian); lc.timeZone = TimeZone(identifier: "Asia/Seoul")!
+            let ln = lc.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 14, minute: 23))!, lr = LaterTime.range(now: ln, calendar: lc)
+            check(LaterTime.text(lr.first, now: ln, calendar: lc) == "오늘 오후 2:30" && LaterTime.text(lr.start, now: ln, calendar: lc) == "오늘 오후 3:20" && LaterTime.text(lr.last, now: ln, calendar: lc) == "내일 오후 11:30", "알림 예약: 10분 단위, 처음 값 약 1시간 뒤, 끝은 내일 밤")
+            check(LaterTime.at(LaterTime.index(lr.last, now: ln, calendar: lc), now: ln, calendar: lc) == lr.last && LaterTime.left(lr.start, now: ln) == "57분 뒤" && LaterTime.ticks(now: ln, calendar: lc).count == 4, "알림 예약: 막대 끝과 표시")
+            let lf = FileManager.default.temporaryDirectory.appendingPathComponent("tasky-later-\(UUID().uuidString)"); try? FileManager.default.createDirectory(at: lf, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: lf) }
+            let lj = lf.appendingPathComponent("later.json"), ls = LaterStore(file: lj), src = lf.appendingPathComponent("견적서.txt")
+            try? "x".write(to: src, atomically: true, encoding: .utf8)
+            var li = LaterItem(files: [src]); li.at = ln
+            check(ls.put(li) == nil && LaterStore(file: lj).items == [li] && (try? FileManager.default.attributesOfItem(atPath: lj.path)[.posixPermissions] as? Int) == 0o600, "알림 예약: 저장하고 다시 읽음, 나만 읽기")
+            try? FileManager.default.moveItem(at: src, to: lf.appendingPathComponent("옮긴 견적서.txt"))
+            check(li.found().first?.lastPathComponent == "옮긴 견적서.txt", "알림 예약: 옮긴 파일을 찾음")
+            try? FileManager.default.removeItem(at: lf.appendingPathComponent("옮긴 견적서.txt"))
+            check(li.found().isEmpty, "알림 예약: 지운 파일은 없음")
+            check(LaterStore.due(ls.items, now: ln).count == 1 && LaterStore.due(ls.items, now: ln.addingTimeInterval(-1)).isEmpty, "알림 예약: 시각이 되면 알림")
+            ls.markShown([li.id]); check(LaterStore.due(ls.items, now: ln).isEmpty && ls.items.count == 1, "알림 예약: 한 번 알린 뒤에는 열거나 지울 때까지 남음")
+            ls.watch(); ls.remove(li.id)
+            try? "깨짐".write(to: lj, atomically: true, encoding: .utf8)
+            check(LaterStore(file: lj).items.isEmpty && (try? FileManager.default.contentsOfDirectory(atPath: lf.path))?.contains { $0.hasPrefix("later 깨짐") } == true, "알림 예약: 깨진 파일은 이름을 바꿔 남김")
+            check(LaterItem.dropped({ let b = NSPasteboard.withUniqueName(); b.setString("https://example.com/a", forType: .string); return b }())?.kind == .link && LaterItem.dropped({ let b = NSPasteboard.withUniqueName(); b.setString("메모 한 줄", forType: .string); return b }())?.kind == .text, "알림 예약: 주소는 링크, 나머지는 글")
             check(MenuList.digit(18) == 0 && MenuList.digit(29) == 9 && MenuList.digit(0) == nil
                   && MenuList.keyLabel(9) == "0" && MenuList.keyLabel(10) == "", "메뉴 숫자 키: 1~9, 0 = 10번째")
         }
-        // F34 투데이뷰 v3(9단계): 오늘 시간순·"지금" 선·어제 못 끝낸 일·입력 칩
+        // 합친 창: 줄 글, 입력 칩, 끌어 놓기, 창 자리, 고치기 칸
         do {
             var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
-            let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 18, minute: 20))!
-            let day = cal.startOfDay(for: now)
-            func task(_ id: String, _ h: Double?, timed: Bool = true, working: Bool = false, list: String? = "A") -> TaskItem {
-                TaskItem(id: id, title: id, date: h.map { day.addingTimeInterval($0 * 3600) }, hasTime: timed, isEvent: false, listID: list, working: working)
+            func d(_ day: Int, _ h: Int = 0, _ m: Int = 0) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: h, minute: m))! }
+            let now = d(22, 13, 50)
+            func t(_ id: String, _ date: Date? = nil, time: Bool = false, list: String = "A", _ p: TaskPriority = .normal, event: Bool = false) -> TaskItem {
+                TaskItem(id: id, title: id, date: date, hasTime: time, isEvent: event, listID: list, priority: p)
             }
-            func ev(_ id: String, _ h: Double, timed: Bool = true) -> TaskItem { TaskItem(id: id, title: id, date: day.addingTimeInterval(h * 3600), hasTime: timed, isEvent: true) }
-            let items = [ev("운동", 21), task("회고", 20), ev("리뷰", 18.5), task("은행", 0, timed: false), ev("아침", 9), ev("휴가", 0, timed: false),
-                         task("시안", nil, working: true), task("작업중오늘", 19, working: true), task("큐", nil), task("어제것", -5), ev("내일", 30), task("내일할일", 26)]
-            let cat: (String?) -> String? = { $0 == "A" ? "생활" : nil }
-            let l = TodayList.make(items: items, category: cat, now: now, calendar: cal)
-            check(l.rows.map(\.id) == ["은행", "휴가", "아침", "리뷰", "회고", "운동"], "투데이뷰 오늘: 시각 없는 것 먼저, 시각순, 작업 중·큐·어제·내일 뺌 \(l.rows.map(\.id))")
-            check(l.nowIndex == 3, "투데이뷰 지금 선: 지난 일정(9:00) 뒤, 18:30 앞 \(l.nowIndex)")
-            check(l.rows.map(\.time) == ["오늘", "종일", "9:00", "18:30", "20:00", "21:00"], "투데이뷰 시각 칸 \(l.rows.map(\.time))")
-            check(l.rows[3].note == "10분 뒤" && l.rows[4].note == "마감" && l.rows[5].note == "" && l.rows[0].category == "생활" && l.rows[1].category == "",
-                  "투데이뷰 오른쪽 글·카테고리")
-            check(TodayList.make(items: [ev("a", 9)], category: cat, now: now, calendar: cal).nowIndex == 1, "투데이뷰 지금 선: 다 지났으면 맨 끝")
-            check(TodayList.overdue(items, now: now, calendar: cal).map(\.id) == ["어제것"], "투데이뷰 어제 못 끝낸 일")
-            check(TodayList.overdue([task("오래된", -50), task("어제", -5)], now: now, calendar: cal).map(\.id) == ["어제", "오래된"], "투데이뷰 가져오기: 최근 것부터")
-            let r = QuickParse.Result(title: "견적서", date: day.addingTimeInterval(86400 * 2 + 15 * 3600), hasTime: true)
-            check(TodayList.chip(r, .deadline, queueCategory: nil, calendar: cal) == "할 일 · 마감 12/5 15:00"
-                  && TodayList.chip(r, .event, queueCategory: nil, calendar: cal) == "일정 · 12/5 15:00"
-                  && TodayList.chip(QuickParse.Result(title: "은행", date: nil, hasTime: false), .queue, queueCategory: "생활", calendar: cal) == "생활 · 보드",
-                  "투데이뷰 입력 칩 글")
+            func note(_ i: TaskItem) -> String { TodayList.note(i, now: now, calendar: cal).text }
+            check([t("a", d(22, 18), time: true), t("b", d(22, 11), time: true), t("c", d(21)), t("d", d(22, 14), time: true, event: true), t("e", d(22, 15), time: true, event: true), t("f", d(22))].map(note)
+                  == ["마감", "지남", "어제부터", "10분 뒤", "", ""], "투데이뷰 오른쪽 글")
+            func chip(_ s: String, _ k: EntryKind? = nil) -> String { let (r, kind) = TaskQueue.classify(s, now: now, calendar: cal); return TodayList.chip(r, k ?? kind, stack: "아이디어", now: now, calendar: cal) }
+            check(chip("3시까지 견적서") == "할 일 · 오후 3시까지" && chip("5시 치과") == "일정 · 오늘 오후 5시" && chip("우유 사기") == "오늘 할 일" && chip("금요일까지 보고서") == "할 일 · 12월 25일까지"
+                  && chip("내일 3시 30분 회의") == "일정 · 내일 오후 3시 30분" && chip("책", .queue) == "쌓아 둘 일 · 아이디어", "입력 칩 글 \(chip("3시까지 견적서")) \(chip("5시 치과")) \(chip("내일 3시 30분 회의"))")
+
+            let names = ["A": "일", "B": "공부", "C": "운동"]
+            func drop(_ i: TaskItem, _ to: TaskDrop.Target, _ at: Int, _ rest: [TaskItem], repeats: Bool = false, filter: TaskPriority? = nil) -> TaskDrop.Result {
+                TaskDrop.plan(i, to: to, at: at, in: rest, repeats: repeats, name: { names[$0]! }, filter: filter, now: now, calendar: cal)
+            }
+            let list = [t("h", d(22), .high), t("n", d(22)), t("l", d(22), .low)]
+            check(drop(t("x"), .today, 1, list) == .apply(.init(today: true, priority: .high, order: ["h", "x", "n", "l"], text: "오늘 할 일에 넣었어요")), "끌기: 날짜 없는 일을 올리면 오늘 할 일, 우선순위는 위를 따름")
+            check(drop(t("n", d(22)), .today, 1, [list[0], list[2]]) == .apply(.init(priority: .high, order: ["h", "n", "l"], text: "우선순위를 높음으로 바꿨어요")), "끌기: 같은 칸에서 옮기면 우선순위만")
+            check(drop(t("n", d(22)), .today, 2, [t("h", d(22), .high), t("m", d(22))]) == .apply(.init(order: ["h", "m", "n"])), "끌기: 순서만 바뀌면 안내 없음")
+            if case .refuse = drop(t("앞날", d(28)), .today, 0, list) {} else { check(false, "끌기: 앞날 날짜가 있는 일은 올릴 수 없다") }
+            if case .refuse = drop(t("마감", d(22, 18), time: true), .stack("A"), 0, []) {} else { check(false, "끌기: 시각이 있는 일은 내릴 수 없다") }
+            if case .refuse = drop(t("반복", d(22)), .stack("A"), 0, [], repeats: true) {} else { check(false, "끌기: 되풀이하는 일은 내릴 수 없다") }
+            check(drop(t("x", d(22)), .stack("A"), 0, []) == .apply(.init(today: false, order: ["x"], text: "오늘에서 뺐어요"))
+                  && drop(t("x", d(21)), .stack("B"), 0, []) == .apply(.init(today: false, list: "B", order: ["x"], text: "오늘에서 빼고 공부로 옮겼어요")), "끌기: 내리면 날짜를 빼고, 다른 카테고리면 옮긴다")
+            check(drop(t("앞날", d(28)), .stack("C"), 0, [], filter: .low) == .apply(.init(list: "C", priority: .low, order: ["앞날"], text: "운동으로 옮겼어요")), "끌기: 앞날 일도 카테고리는 바꿀 수 있다")
+            check(["일", "공부", "운동", "개발/프로젝트", "Work"].map(TaskDrop.ro) == ["일로", "공부로", "운동으로", "개발/프로젝트로", "Work로"], "조사 로·으로")
+            check(TaskQueue.stack([t("a"), t("앞날", d(28)), t("오늘", d(22)), t("지난", d(1)), t("b", list: "B"), t("일정", event: true)], category: "A", order: ["앞날", "a"], now: now, calendar: cal).map(\.id) == ["앞날", "a"], "쌓아 둔 일: 날짜 없는 일과 앞날 일만")
+
+            let v = CGRect(x: 0, y: 60, width: 1440, height: 815), body = CGRect(x: 700, y: 60, width: 60, height: 40), size = CGSize(width: 400, height: 500)
+            let home = MainPlace.frame(size: size, spot: .dock, body: body, in: v, saved: nil, screens: [v])
+            check(home.frame.minY == 140 && home.frame.midX == 730 && !home.moved, "창 자리: 곰에서 40pt 위 \(home.frame)")
+            let kept = MainPlace.frame(size: size, spot: .dock, body: body, in: v, saved: CGPoint(x: 1200, y: 300), screens: [v])
+            check(kept.moved && kept.frame.maxX == 1432 && kept.frame.minY == 300, "창 자리: 옮긴 자리가 먼저, 화면 안으로 \(kept.frame)")
+            check(!MainPlace.frame(size: size, spot: .dock, body: body, in: v, saved: CGPoint(x: 5000, y: 0), screens: [v]).moved, "창 자리: 없는 화면이면 곰 옆")
+            check(MainPlace.frame(size: size, spot: .menuBar, body: CGRect(x: 1400, y: 875, width: 24, height: 24), in: v, saved: nil, screens: [v]).frame.maxY == 867, "창 자리: 메뉴 막대면 아이콘 아래")
+            let wide = MainPlace.resized(home.frame, to: CGSize(width: 1180, height: 690), pinTop: false, in: v)
+            check(wide.midX == 730 && wide.minY == 140, "창 자리: 탭을 바꾸면 곰 쪽 변과 가운데는 그대로 \(wide)")
+            check(MainPlace.resized(kept.frame, to: CGSize(width: 1180, height: 690), pinTop: false, in: v).maxX == 1432, "창 자리: 커져도 화면 안")
+
+            func read(_ a: String, _ b: String) -> TaskEditor.Parsed { TaskEditor.read(date: a, time: b, now: now, calendar: cal) }
+            check(read("", "") == .none && read("12월 28일", "") == .date(d(28), hasTime: false) && read("내일", "15:00") == .date(d(23, 15), hasTime: true) && read("", "3시") == .date(d(22, 15), hasTime: true)
+                  && read("2027년 1월 5일", "") == .date(cal.date(from: DateComponents(year: 2027, month: 1, day: 5))!, hasTime: false), "고치기: 날짜·시간 읽기")
+            if case .bad = read("아무 날", "") {} else { check(false, "고치기: 못 읽는 날짜는 알린다") }
+            if case .bad = read("내일", "25:00") {} else { check(false, "고치기: 없는 시각은 알린다") }
+            check(FocusTab.clock(1120) == "18:40" && FocusTab.clock(7200) == "2:00:00" && FocusTab.clock(-3) == "0:00", "집중 남은 시간")
         }
         // F34 알약 바(7단계): 내용·상태 틴트·경과·머묾
         do {
             var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
             let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 3, hour: 18, minute: 0))!
-            func w(_ id: String, list: String? = "A") -> TaskItem { TaskItem(id: id, title: id, date: nil, hasTime: false, isEvent: false, listID: list, working: true) }
+            let day = cal.startOfDay(for: now)
+            func w(_ id: String) -> TaskItem { TaskItem(id: id, title: id, date: day, hasTime: false, isEvent: false) }
+            func due(_ id: String, _ h: Double) -> TaskItem { TaskItem(id: id, title: id, date: day.addingTimeInterval(h * 3600), hasTime: true, isEvent: false) }
             func ev(_ id: String, _ min: Double) -> TaskItem { TaskItem(id: id, title: id, date: now.addingTimeInterval(min * 60), hasTime: true, isEvent: true) }
-            let since = ["시안": now.addingTimeInterval(-25 * 60), "견적": now.addingTimeInterval(-26 * 3600)]
-            let cat: (String?) -> String? = { $0 == "A" ? "개발" : nil }
-            let p = PillInfo.make(items: [w("시안"), w("견적", list: "B"), ev("리뷰", 30)], since: since, category: cat, done: nil, now: now, calendar: cal)
-            check(p.tint == .none && p.title == "시안" && p.subs == ["25분", "작업 중 2", "18:30"] && p.count == 2, "알약 접힘: 지금 할 일·경과·작업 중 N·다음 일정 \(p.subs)")
-            check(p.header == "작업 중 2" && p.next == "18:30 리뷰 · 30분 뒤" && p.rows.map(\.since) == ["25분", "어제~"] && p.rows.map(\.category) == ["개발", ""], "알약 펼침: 작업 중 목록·다음 일정 \(p.next)")
-            let soon = PillInfo.make(items: [w("시안"), ev("리뷰", 10)], since: since, category: cat, done: nil, now: now, calendar: cal)
-            check(soon.tint == .soon && soon.title == "10분 뒤 리뷰" && soon.subs == ["18:10"], "알약 일정 임박: 10분 전부터 주황")
-            check(PillInfo.make(items: [ev("리뷰", 11)], since: [:], category: cat, done: nil, now: now, calendar: cal).tint == .none, "알약 일정 임박: 11분 전은 아직")
-            let done = PillInfo.make(items: [w("시안"), ev("리뷰", 5)], since: since, category: cat, done: ("견적", now.addingTimeInterval(-1)), now: now, calendar: cal)
-            check(done.tint == .done && done.title == "완료! 견적" && done.subs == ["작업 중 1"], "알약 완료 순간: 초록이 일정 임박보다 먼저")
-            check(PillInfo.make(items: [], since: [:], category: cat, done: ("견적", now.addingTimeInterval(-3)), now: now, calendar: cal).tint == .none, "알약 완료 표시는 3초")
-            let empty = PillInfo.make(items: [], since: [:], category: cat, done: nil, now: now, calendar: cal)
-            check(empty.dim && empty.title == "작업 중인 일이 없어요" && empty.subs == ["⌥⌘N 적기"] && empty.rows.isEmpty, "알약 할 일 없음")
-            check(PillInfo.make(items: (1...10).map { w("t\($0)") }, since: [:], category: cat, done: nil, now: now, calendar: cal).rows.count == 8, "알약 펼침: 최대 8줄(⌘1~8)")
-            check(PillInfo.elapsed(now.addingTimeInterval(-65 * 60), now: now, calendar: cal) == "1:05" && PillInfo.elapsed(now.addingTimeInterval(-3 * 86400), now: now, calendar: cal) == "4일째"
-                  && PillInfo.elapsed(nil, now: now) == "", "알약 경과: 1:05 · N일째 · 모름")
+            func pill(_ i: [TaskItem], done: (title: String, at: Date)? = nil, focus: Date? = nil) -> PillInfo {
+                .make(today: .make(items: i, order: [], categories: [], now: now, calendar: cal), done: done, now: now, calendar: cal, focusEnd: focus)
+            }
+            let p = pill([w("시안"), w("견적"), ev("리뷰", 30)])
+            check(p.tint == .none && p.title == "시안" && p.rest == "오늘 2개 남음 · 다음 일정 18:30" && p.count == 2, "알약 접힘 \(p.rest)")
+            check(p.header == "오늘 할 일 2개" && p.next == .init(title: "다음 일정 · 리뷰", note: "18:30") && p.rows.map(\.title) == ["시안", "견적"], "알약 펼침: 오늘 할 일·다음 일정")
+            check(pill([due("회고", 20)]).rest == "20:00까지 · 오늘 1개 남음" && pill([due("반품", 11)]).rest == "11:00 지남 · 오늘 1개 남음", "알약: 마감만 남음")
+            let soon = pill([w("시안"), ev("리뷰", 10)])
+            check(soon.tint == .soon && soon.title == "10분 뒤 리뷰" && soon.rest == "18:10", "알약 일정 임박: 10분 전부터 주황")
+            check(pill([ev("리뷰", 11)]).tint == .none, "알약 일정 임박: 11분 전은 아직")
+            let done = pill([w("시안"), ev("리뷰", 5)], done: ("견적", now.addingTimeInterval(-1)))
+            check(done.tint == .done && done.title == "끝냈어요!" && done.rest == "견적 · 오늘 1개 남음", "알약 완료 순간: 일정 임박보다 먼저")
+            check(pill([], done: ("견적", now.addingTimeInterval(-3))).tint == .none, "알약 완료 표시는 3초")
+            check(pill([]).title == "오늘 할 일이 없어요" && pill([]).rest == "⌥⌘N으로 적기" && pill([]).rows.isEmpty, "알약 할 일 없음")
+            let many = pill((1...10).map { w("t\($0)") })
+            check(many.rows.count == 8 && many.more == 2, "알약 펼침: 최대 8줄, 나머지는 개수")
             let t0 = now
             check(!PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.2), inside: true), "알약 머묾: 0.2초는 안 펼침")
             check(PillHover.shouldExpand(enteredAt: t0, now: t0.addingTimeInterval(0.4), inside: true), "알약 머묾: 0.4초면 펼침")
@@ -825,8 +940,7 @@ enum SelfTest {
                   && !InfoMode.never.shows(hovered: true), "정보 보기: 항상·갖다대면·안 봄")
             check(InfoMode.hover.shows(hovered: false, focus: true) && !InfoMode.never.shows(hovered: false, focus: true), "정보 보기: 집중 중이면 커서 없이도 알약, 안 봄은 그대로")
             let fEnd = now.addingTimeInterval(24.5 * 60)
-            func focusPill(_ items: [TaskItem]) -> PillInfo { PillInfo.make(items: items, since: since, category: cat, done: nil, now: now, calendar: cal, focusEnd: fEnd) }
-            check(focusPill([]).title == "집중 25분" && focusPill([w("시안")]).subs.first == "집중 25분" && focusPill([ev("리뷰", 5)]).subs == ["집중 25분", "18:05"],
+            check(pill([], focus: fEnd).title == "집중 25분 남음" && pill([w("시안")], focus: fEnd).rest == "시안" && pill([ev("리뷰", 5)], focus: fEnd).rest == "집중 25분 남음 · 18:05",
                   "알약 집중: 할 일이 있어도 일정이 가까워도 남은 시간이 보임")
             // 집중: 고른 시간마다 되풀이, 그만둘 때까지 켜져 있음
             let s = FocusSession()
@@ -953,26 +1067,30 @@ enum SelfTest {
                          TaskItem(id: "d", title: "치과", date: at(14, 0), hasTime: true, isEvent: true),
                          TaskItem(id: "e", title: "저녁", date: at(19, 0), hasTime: true, isEvent: true),
                          TaskItem(id: "f", title: "내일 일정", date: at(9, 0, day: 5), hasTime: true, isEvent: true)]
-            let g = Glance.make(items: items, now: now, calendar: cal)
-            check(g.tasks == 2, "칩: 남은 할 일 2(일정 제외)")
+            let g = Glance.make(items: items, count: 2, now: now, calendar: cal)
+            check(g.tasks == 2, "칩: 개수는 오늘 할 일 계산을 그대로 쓴다")
             check(g.next == "2:00 치과", "칩: 다음 일정은 오늘 가장 가까운 것 \(g.next)")
-            check(Glance.make(items: [], now: now, calendar: cal).isEmpty, "칩: 없으면 비어 있음")
-            check(Glance.make(items: [], tasksOn: true, now: now, calendar: cal).isEmpty, "칩: 할 일 0개면 칩 없음(H2)")
+            check(Glance.make(items: [], count: 0, now: now, calendar: cal).isEmpty, "칩: 없으면 비어 있음")
+            check(Glance.make(items: [], count: 0, tasksOn: true, now: now, calendar: cal).isEmpty, "칩: 할 일 0개면 칩 없음(H2)")
             // F26 빠른 실행 후보
             let qa = QuickRun.candidates("내일 3시 치과", tasks: [], clips: [], now: now, calendar: cal)
-            if case let .add(t, d, hasTime)? = qa.first?.kind { check(t == "치과" && hasTime && d != nil, "빠른 실행: 날짜 → 일정 추가 먼저") } else { check(false, "빠른 실행: 날짜 → 일정 추가 먼저 \(qa.first?.title ?? "")") }
-            check(QuickRun.candidates("캡처", tasks: [], clips: [], now: now, calendar: cal).first?.kind == .command("capture.area"), "빠른 실행: 캡처 → 영역 캡처")
-            check(QuickRun.candidates("왼쪽 반", tasks: [], clips: [], now: now, calendar: cal).first?.kind == .command("snap.leftHalf"), "빠른 실행: 왼쪽 반 → 창 정리")
+            if case let .add(t, d, hasTime, event)? = qa.first?.kind { check(t == "치과" && hasTime && event && d != nil, "기능 찾기: 날짜 → 일정 추가 먼저") } else { check(false, "기능 찾기: 날짜 → 일정 추가 먼저 \(qa.first?.title ?? "")") }
+            func ids(_ t: String) -> [String] { QuickRun.candidates(t, tasks: [], clips: [], now: now, calendar: cal).compactMap { if case let .command(id) = $0.kind { return id }; return nil } }
+            check(ids("") == ["today", "board", "write", "focus", "clip", "capture", "captures", "snap", "drawer", "away", "memo", "sleep", "settings"], "기능 찾기 첫 화면: 기능 13개")
+            check(ids("캡처") == ["capture.area", "capture.window", "capture.full", "captures"] && ids("창 ").count >= 21 && !ids("창 ").contains("snap"), "기능 찾기 세부 목록: 캡처 3개, 창 21개 \(ids("캡처")) \(ids("창 ").count)")
+            for (old, id) in [("클립보드", "clip"), ("작업 보드", "board"), ("잠 안 자기", "sleep"), ("창 정리", "snap"), ("팻말", "away")] { check(ids(old).contains(id), "기능 찾기: 옛 이름 \(old)") }
+            check(QuickRun.candidates("금요일 3시까지 보고서", tasks: [], clips: [], now: now, calendar: cal).first.map { if case let .add(_, _, _, event) = $0.kind { return !event }; return false } == true, "기능 찾기: 까지 → 할 일")
+            check(QuickRun.candidates("왼쪽 반", tasks: [], clips: [], now: now, calendar: cal).first?.kind == .command("snap.leftHalf"), "기능 찾기: 왼쪽 반 → 창 정리")
             for t in ["창문 닦기", "잠옷 사기", "복사기 수리"] {   // 명령 단어가 든 할 일은 명령이 먼저 오면 안 된다
-                check(QuickRun.candidates(t, tasks: [], clips: [], now: now, calendar: cal).first?.kind == .add(title: t, date: nil, hasTime: false), "빠른 실행: \(t) → 할 일 추가 먼저")
+                check(QuickRun.candidates(t, tasks: [], clips: [], now: now, calendar: cal).first?.kind == .add(title: t, date: nil, hasTime: false, event: false), "기능 찾기: \(t) → 할 일 추가 먼저")
             }
             func qw(_ t: TaskItem) -> String { QuickRun.when(t, now: now, calendar: cal).text }
-            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 1), hasTime: true, isEvent: true)) == "지난 일정 · 3일 전", "빠른 실행: 지난 일정")
-            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 3), hasTime: false, isEvent: false)) == "놓친 할 일 · 어제", "빠른 실행: 놓친 할 일")
-            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 3), hasTime: false, isEvent: false, done: true)).hasPrefix("끝낸 할 일"), "빠른 실행: 끝낸 할 일")
-            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)).hasPrefix("5일 뒤 · 11/9"), "빠른 실행: 앞으로 \(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)))")
+            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 1), hasTime: true, isEvent: true)) == "지난 일정 · 3일 전", "기능 찾기: 지난 일정")
+            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 3), hasTime: false, isEvent: false)) == "놓친 할 일 · 어제", "기능 찾기: 놓친 할 일")
+            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 3), hasTime: false, isEvent: false, done: true)).hasPrefix("끝낸 할 일"), "기능 찾기: 끝낸 할 일")
+            check(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)).hasPrefix("5일 뒤 · 11/9"), "기능 찾기: 앞으로 \(qw(TaskItem(id: "p", title: "x", date: at(9, 0, day: 9), hasTime: true, isEvent: true)))")
             let qm = QuickRun.candidates("회의", tasks: items, clips: ["회의록 링크"], now: now, calendar: cal)
-            check(qm.first?.kind == .task("c", isEvent: true) && qm.contains { $0.kind == .clip(0) } && qm.last?.kind == .add(title: "회의", date: nil, hasTime: false), "빠른 실행: 검색 → 할 일·클립보드, 맨 뒤 할 일 추가")
+            check(qm.first?.kind == .task("c", isEvent: true) && qm.contains { $0.kind == .clip(0) } && qm.last?.kind == .add(title: "회의", date: nil, hasTime: false, event: false), "기능 찾기: 검색 → 할 일·클립보드, 맨 뒤 할 일 추가")
             check(Geometry.islandSize(spot: .top, expanded: false, content: 200).width > Geometry.islandSize(spot: .top, expanded: false).width, "알약: 글만큼 길어짐")
         }
 
@@ -986,13 +1104,23 @@ enum SelfTest {
             check(Sprite.points(step: 9, backing: 2) == 144 && Sprite.points(step: 0, backing: 2) == 48, "단계는 1~3으로 묶음")
             check(Sprite.step(legacyScale: 0.8) == 2 && Sprite.step(legacyScale: 1) == 2 && Sprite.step(legacyScale: 1.3) == 3 && Sprite.step(legacyScale: 0.4) == 1, "옛 크기 0.8·1 → 보통, 1.3 → 크게")
             let p: CGFloat = 1.5
-            for m in [Motion.none, .breathe, .breatheSlow, .breatheRest, .hop, .jumpTwice, .sway, .squish, .pendulum, .shake, .chew, .stretch, .wave, .walk, .turn] {
+            for m in [Motion.none, .breathe, .breatheSlow, .breatheRest, .hop, .jumpTwice, .sway, .squish, .pendulum, .shake, .wave, .turn] {
                 for a in Sprite.anims(m, p: p) {
                     check(a.path.hasPrefix("transform.translation"), "\(m): 늘이기·회전 없음")
                     check(a.values.allSatisfy { ($0 / p).rounded() == $0 / p }, "\(m): 그림 픽셀 단위로만 이동")
                 }
             }
             check([Motion.breathe, .breatheSlow, .breatheRest].allSatisfy { Sprite.anims($0, p: p).isEmpty }, "가만히 있을 때는 들썩이지 않음")
+            let bob = Situation.allCases.filter { s in Sprite.anims(Reaction.of(s).motion, p: p).contains { $0.forever && $0.path.hasSuffix(".y") } }
+            check(bob.isEmpty, "끝없이 위아래로 움직이는 상황 없음: \(bob)")
+            // 변환 칸이 닫히면 알린다(곰이 '파일이 가까이 옴'에 남아 떠다니던 것, 2026-12-22). 화면 밖에서 연다
+            let wheel = ConvertWheel(); var closed = 0
+            wheel.onClose = { closed += 1 }
+            wheel.close()
+            wheel.open(items: [WheelItem(title: "PDF", isFormat: true, detail: "") {}], files: [], center: CGPoint(x: -9000, y: -9000),
+                       in: CGRect(x: -10000, y: -10000, width: 2000, height: 2000), onCenterDrop: {})
+            wheel.close(); wheel.close()
+            check(closed == 1, "변환 칸 닫힘 알림은 열렸을 때 한 번만 \(closed)")
             let wv = CGRect(x: 0, y: 0, width: 1000, height: 800)
             check(stride(from: 0.0, to: 1.0, by: 0.05).allSatisfy { r in [0, 400, 904].allSatisfy { x in let t = Walk.target(x: x, width: 96, in: wv, roll: r); return t >= 0 && t <= 904 && abs(t - x) >= 30 } }, "걷기 목표: 화면 안, 30pt 이상")
             let body = CGRect(x: 100, y: 0, width: 100, height: 100)
@@ -1009,6 +1137,19 @@ enum SelfTest {
             check(Sprite.headCrop(body: CGRect(x: 0.2, y: 0, width: 0.6, height: 0.9), size: 96) == CGRect(x: 20, y: 10, width: 56, height: 56), "머리: 몸 위쪽 정사각형 \(Sprite.headCrop(body: CGRect(x: 0.2, y: 0, width: 0.6, height: 0.9), size: 96))")
             check(Sprite.headCrop(body: CGRect(x: 0, y: 0, width: 1, height: 1), size: 96).width == 96, "머리: 그림 밖으로 안 나감")
             check(Sprite.headPoints(cropPx: 48, slot: 26, backing: 2) == 24 && Sprite.headPoints(cropPx: 48, slot: 52, backing: 2) == 48 && Sprite.headPoints(cropPx: 48, slot: 26, backing: 1) == 26 && Sprite.headPoints(cropPx: 20, slot: 26, backing: 1) == 20, "알약 머리: 칸 안 정수 배율")
+        }
+        // 색 토큰 네 벌: 글 4.5:1, 테두리·점 3:1(2026-12-22)
+        do {
+            let v = Style.hex
+            for i in 0..<4 {
+                for bg in [Style.Token.win, .group, .hover] {
+                    for t in [Style.Token.ink, .ink2, .accentText, .now, .done] { check(Style.contrast(v(t)[i], v(bg)[i]) >= 4.5, "글 대비 \(t) 위 \(bg) \(i)") }
+                    for t in [Style.Token.ctl, .event, .ring, .on, .off] { check(Style.contrast(v(t)[i], v(bg)[i]) >= 3, "테두리·점 대비 \(t) 위 \(bg) \(i)") }
+                }
+                check(Style.contrast(v(.onAccent)[i], v(.accent)[i]) >= 4.5 && Style.contrast(v(.knob)[i], v(.on)[i]) >= 3, "강조 위 글·스위치 손잡이 \(i)")
+            }
+            check(Theme.initial(saved: nil, usedBefore: false) == .system && Theme.initial(saved: nil, usedBefore: true) == .dark
+                && Theme.initial(saved: "light", usedBefore: true) == nil && Theme.initial(saved: "dark", usedBefore: false) == nil, "화면 색 처음 값: 새 사용자·쓰던 사용자·이미 고른 사용자")
         }
         // 클릭이 사라지지 않는지(2026-12-22)
         do {

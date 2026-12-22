@@ -2,35 +2,20 @@ import AppKit
 
 /// 폴더 서랍 시안 A(media/design/tasky/drawer-style, index.html `.p-a`)의 색·아이콘·부품.
 enum DS {
-    // MARK: 색 (시안 `.stage` 토큰, 밝은/어두운 모드)
-    private static func dyn(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
+    // MARK: 색 (Style의 토큰을 서랍 부품 이름으로)
+    static let ink = Style.ink, ink2 = Style.ink2, ink3 = Style.ctl
+    static let hair = Style.line, sheet = Style.group
+    static let fill = Style.hover
+    /// 크기 세 칸에서 고른 칸(시안 others.html의 `--sel`)
+    static let raise = NSColor(name: nil) { Style.isDark($0) ? Style.rgb(0x56565F) : .white }
+    static let sel = Style.accent, selInk = Style.onAccent
+    static let drop = Style.ring
+    static let dropSoft = NSColor(name: nil) { a in
+        var c = NSColor.clear
+        a.performAsCurrentDrawingAppearance { c = (Style.ring.usingColorSpace(.sRGB) ?? Style.ring).withAlphaComponent(0.14) }
+        return c
     }
-    private static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: a)
-    }
-    private static func ink(_ a: CGFloat) -> NSColor { rgb(16, 26, 42, a) }
-    private static func white(_ a: CGFloat) -> NSColor { NSColor(white: 1, alpha: a) }
-
-    static let glass = dyn(rgb(250, 250, 252, 0.76), rgb(36, 38, 46, 0.72))
-    static let edge = dyn(rgb(20, 28, 45, 0.16), white(0.16))
-    static let hi = dyn(white(0.8), white(0.12))
-    static let ink = dyn(ink(0.88), white(0.92))
-    static let ink2 = dyn(ink(0.66), white(0.58))
-    static let ink3 = dyn(ink(0.32), white(0.32))
-    static let hair = dyn(ink(0.09), white(0.09))
-    static let fill = dyn(ink(0.06), white(0.08))
-    static let fill2 = dyn(ink(0.12), white(0.15))
-    static let sheet = dyn(white(0.62), NSColor(white: 0, alpha: 0.2))
-    static let raise = dyn(.white, white(0.2))
-    static let sel = dyn(rgb(0x14, 0x21, 0x3A), white(0.92))
-    static let selInk = dyn(.white, rgb(0x14, 0x21, 0x3A))
-    static let pin = dyn(rgb(0xF4, 0xB7, 0x40), rgb(0xF5, 0xC2, 0x5A))
-    static let pinInk = rgb(0x3B, 0x2A, 0x0B)
-    static let pinSoft = dyn(rgb(244, 183, 64, 0.24), rgb(245, 194, 90, 0.2))
-    static let drop = dyn(rgb(0x2F, 0x6B, 0xFF), rgb(0x7A, 0xA2, 0xFF))
-    static let dropSoft = dyn(rgb(47, 107, 255, 0.14), rgb(122, 162, 255, 0.2))
-    static let dropText = dyn(rgb(0x1F, 0x4F, 0xD6), rgb(0xA8, 0xC1, 0xFF))
+    static let dropText = Style.ring
 
     // MARK: 아이콘 (원형 메뉴와 같은 둥근 선, 24 격자 SVG → 템플릿 이미지)
     private static func svg(_ inner: String, size: CGFloat, width sw: CGFloat = 2.2, label: String? = nil) -> NSImage {
@@ -194,7 +179,7 @@ final class DSSizeSegment: NSView {
 }
 
 /// 고정 단추: 높이 28, 모서리 14, 왼쪽 8 · 오른쪽 12, 핀 16 + 5 + 12.5pt semibold.
-/// 켜짐: 노란 칠 + ‘고정됨’ + 바깥 3pt 옅은 노랑(뷰는 둘레 3pt를 더 크게 잡아 그 안에 그린다).
+/// 켜짐: 강조색 칠 + ‘고정됨’(뷰는 둘레 3pt를 더 크게 잡아 그 안에 그린다).
 final class DSPinButton: DSControl {
     static let ring: CGFloat = 3
     var isOn = false { didSet { refresh() } }
@@ -234,11 +219,9 @@ final class DSPinButton: DSControl {
     }
     override func updateLayer() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        pill.backgroundColor = (isOn ? DS.pin : DS.fill).cgColor
-        layer?.cornerRadius = 14 + Self.ring
-        layer?.backgroundColor = isOn ? DS.pinSoft.cgColor : .clear
+        pill.backgroundColor = (isOn ? DS.sel : DS.fill).cgColor
         CATransaction.commit()
-        let fg = isOn ? DS.pinInk : DS.ink
+        let fg = isOn ? DS.selInk : DS.ink
         icon.contentTintColor = fg
         text.textColor = fg
     }
@@ -368,7 +351,7 @@ final class DSUpChip: DSControl {
     }
 }
 
-/// 빈 상태: 안쪽 14, 모서리 14, 1.5 점선 판 + 폴더 그림 46 + 제목 15 + 설명 12.5 + 남색 ‘폴더 넣기’ 단추.
+/// 빈 상태: 안쪽 14, 모서리 14, 1.5 점선 판 + 폴더 그림 46 + 제목 15 + 설명 12.5 + 강조색 ‘폴더 넣기’ 단추.
 /// 판에 폴더를 놓으면 서랍에 넣는다.
 final class DSEmptyBoard: NSView {
     var onAdd: () -> Void = {}
@@ -433,7 +416,7 @@ final class DSEmptyBoard: NSView {
         return !urls.isEmpty
     }
 
-    /// 높이 30, 모서리 15, 왼쪽 11 · 오른쪽 14, 더하기 15 + 6 + 13pt semibold, 남색
+    /// 높이 30, 모서리 15, 왼쪽 11 · 오른쪽 14, 더하기 15 + 6 + 13pt semibold, 강조색
     private final class DSCTA: DSControl {
         private let icon = NSImageView(image: DS.plus(15))
         private let text = DS.label("폴더 넣기", size: 13, weight: .semibold, color: DS.selInk)
@@ -488,7 +471,7 @@ final class DSPositionBar: NSView {
 }
 
 /// 칼럼 줄: 높이 24, 좌우 여백 6, 모서리 6, 안쪽 왼쪽 7 · 오른쪽 6, 아이콘 18 + 7 + 13pt, 폴더는 › 12(옅은 글자색).
-/// 지나온 폴더 잉크 0.06, 지금 폴더 0.12, 놓을 폴더 파란 테 1.5 + 옅은 파랑. 시스템 파란 선택은 그리지 않는다.
+/// 지나온 폴더 hover, 지금 고른 줄 accent, 놓을 폴더 ring 테두리 + 옅은 칠. 시스템 파란 선택은 그리지 않는다.
 final class DSBrowserCell: NSBrowserCell {
     enum Mark { case none, path, current, drop }
     var mark: Mark = .none
@@ -501,7 +484,7 @@ final class DSBrowserCell: NSBrowserCell {
         switch mark {
         case .none: break
         case .path: DS.fill.setFill(); p.fill()
-        case .current: DS.fill2.setFill(); p.fill()
+        case .current: DS.sel.setFill(); p.fill()
         case .drop:
             DS.dropSoft.setFill(); p.fill()
             let edge = NSBezierPath(roundedRect: r.insetBy(dx: 0.75, dy: 0.75), xRadius: 5.25, yRadius: 5.25)
@@ -512,7 +495,7 @@ final class DSBrowserCell: NSBrowserCell {
         var right = r.maxX - 6
         right -= 0   // 폴더 › 는 NSBrowser가 줄 오른쪽에 그린다
         let p2 = NSMutableParagraphStyle(); p2.lineBreakMode = .byTruncatingMiddle
-        let name = NSAttributedString(string: node.name, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: DS.ink, .paragraphStyle: p2])
+        let name = NSAttributedString(string: node.name, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: mark == .current ? .semibold : .regular), .foregroundColor: mark == .current ? DS.selInk : DS.ink, .paragraphStyle: p2])
         let h = ceil(name.size().height)
         let x = r.minX + 7 + 18 + 7
         name.draw(with: CGRect(x: x, y: r.midY - h / 2, width: max(0, right - x), height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])

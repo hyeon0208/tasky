@@ -191,7 +191,7 @@ final class DebugTab: NSStackView {
         values.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         timers.font = .systemFont(ofSize: 12)
         timers.textColor = .secondaryLabelColor
-        timers.preferredMaxLayoutWidth = SettingsTabs.width - 44
+        timers.preferredMaxLayoutWidth = SettingsWindow.inner - 4
         let logCheck = ClosureButton("1초마다 기록 남기기 (CSV)") {}
         logCheck.setButtonType(.switch)
         logCheck.state = PerfSampler.logging ? .on : .off
@@ -201,13 +201,13 @@ final class DebugTab: NSStackView {
             NSWorkspace.shared.open(PerfSampler.logFolder)
         }
         let note = NSTextField(wrappingLabelWithString: "이 앱 자신의 값만 재고 밖으로 보내지 않아요. 오류 제보 때 기록 파일을 붙여 주세요.")
-        note.font = .systemFont(ofSize: 11)
+        note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
-        note.preferredMaxLayoutWidth = SettingsTabs.width - 44
+        note.preferredMaxLayoutWidth = SettingsWindow.inner - 4
         let explain = NSTextField(wrappingLabelWithString: "반복해서 하는 일: 펫이 정해진 시간마다 스스로 하는 일이에요(예: 30초마다 졸 시간인지 보기). 개수가 많거나 간격이 짧을수록 CPU와 배터리를 더 써요. 펫이 쉬는데 늘어나 있으면 줄일 곳이에요.")
-        explain.font = .systemFont(ofSize: 11)
+        explain.font = .systemFont(ofSize: 12)
         explain.textColor = .secondaryLabelColor
-        explain.preferredMaxLayoutWidth = SettingsTabs.width - 44
+        explain.preferredMaxLayoutWidth = SettingsWindow.inner - 4
         [values, timers, explain, logCheck, open, note].forEach(addArrangedSubview)
         values.stringValue = "CPU      –\n메모리    –\n움직인 프레임 –\n애니메이션 –\n반복해서 하는 일 –"
     }

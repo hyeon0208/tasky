@@ -10,15 +10,15 @@ enum AppShortcut: String, CaseIterable {
     var title: String {
         switch self {
         case .today: return "투데이뷰"
-        case .board: return "작업 보드"
+        case .board: return "모든 할 일"
         case .write: return "할 일 적기"
-        case .focus: return "집중 시작"
+        case .focus: return "집중 타이머"
         }
     }
     /// 처음 쓸 때만 메뉴 막대에 보이는 한 줄 설명(design 91)
     var hint: String {
         switch self {
-        case .today: return "지금 할 일·일정을 한눈에, 바로 적기"
+        case .today: return "오늘 할 일과 일정을 한눈에, 바로 적기"
         case .board: return "카테고리별로 쌓아 두고 꺼내 쓰기"
         case .write: return "어느 앱에서든 바로"
         case .focus: return "고른 시간마다 알려 줘요"
@@ -27,7 +27,7 @@ enum AppShortcut: String, CaseIterable {
     var symbol: String {
         switch self {
         case .today: return "list.bullet"
-        case .board: return "square.grid.3x2"
+        case .board: return "square.grid.2x2"
         case .write: return "plus"
         case .focus: return "timer"
         }
@@ -88,7 +88,7 @@ enum FirstUse {
     static func reset() { AppShortcut.allCases.forEach { UserDefaults.standard.removeObject(forKey: key($0)) } }
 }
 
-/// 메뉴 막대 메뉴 맨 위 상태 한 줄(design 90): 캐릭터 머리 + "작업 중 N" + 다음 일정
+/// 메뉴 막대 메뉴 맨 위 상태 한 줄(design 90): 캐릭터 머리 + "오늘 할 일 N" + 다음 일정
 final class StatusHeaderView: NSView {
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
@@ -100,19 +100,18 @@ final class StatusHeaderView: NSView {
         title.frame = CGRect(x: 60, y: 26, width: 210, height: 18)
         title.font = .systemFont(ofSize: 13, weight: .bold)
         sub.frame = CGRect(x: 60, y: 9, width: 210, height: 16)
-        sub.font = .systemFont(ofSize: 11.5); sub.textColor = .secondaryLabelColor
+        sub.font = .systemFont(ofSize: 12); sub.textColor = .secondaryLabelColor
         sub.lineBreakMode = .byTruncatingTail
         [icon, title, sub].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(head: NSImage?, items: [TaskItem], now: Date = Date()) {
+    func update(head: NSImage?, today: TodayTasks, now: Date = Date()) {
         icon.image = head
         icon.wantsLayer = true
         icon.layer?.magnificationFilter = .nearest   // 픽셀 그림 흐리지 않게
-        let working = items.filter(\.working).count
-        title.stringValue = TaskStore.anyOn ? "작업 중 \(working)" : "할 일·일정 꺼짐"
-        let next = items.filter { $0.isEvent && ($0.date ?? .distantPast) > now }.min { $0.date! < $1.date! }
+        title.stringValue = TaskStore.anyOn ? "오늘 할 일 \(today.count)" : "할 일·일정 꺼짐"
+        let next = today.next(now: now)
         let f = DateFormatter(); f.dateFormat = "H:mm"
         sub.stringValue = next.map { "다음 일정 \(f.string(from: $0.date!)) \($0.title)" } ?? "다음 일정 없음"
     }

@@ -124,6 +124,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             self.petView.needsDisplay = true
             self.updateDockPill()
         }
+        NotificationCenter.default.addObserver(forName: MainWindow.changed, object: nil, queue: .main) { [weak self] _ in self?.updateDockPill() }
         NotificationCenter.default.addObserver(forName: InfoMode.changed, object: nil, queue: .main) { [weak self] _ in self?.updateDockPill() }
         // F34 12단계: 집중을 켜고 끄면 알약 틴트·남은 시간
         NotificationCenter.default.addObserver(forName: FocusSession.changed, object: nil, queue: .main) { [weak self] _ in
@@ -155,7 +156,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     func setVisible(_ visible: Bool, animated: Bool = false) {
         if !visible { briefingWindow?.close() }
         closeDrawer()
-        if !visible { closeSettings() }
         if visible {
             place(animated: false)
             if animated, spot == .dock { petView.slide(Sprite.emerge) }
@@ -193,7 +193,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             let c = CGPoint(x: origin.x + petSize.width / 2, y: origin.y + petSize.height / 2)
             f = Geometry.islandFrame(spot: spot, expanded: expanded, center: c, in: screen.visibleFrame,
                                      content: PillDraw.contentWidth(i.info, short: i.short), expandedHeight: PillDraw.expandedHeight(i.info))
-            setRowKeys(expanded ? i.info.rows.count : 0)
         } else if spot == .dock {   // F34: 독 뒤에서 빼꼼 그림, 자동 가리기로 숨으면 화면 아래 끝에서 빼꼼
             petView.island = nil
             petView.peeking = petView.character?.files[.peek] != nil
@@ -204,7 +203,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             petView.island = nil
             f = Geometry.frame(size: petSize, origin: origin, spot: spot, in: screen.visibleFrame, out: out, body: petView.bodyUnit)
         }
-        if !spot.hasPill && spot != .dock { setRowKeys(0) }
         if spot != .dock { petView.peeking = false }
         petView.mirrored = spot.mirrored
         petView.clipBelow = spot == .dock && !noDock ? max(0, DockWatch.top(of: screen) - f.minY) : 0
@@ -228,9 +226,7 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     private func pillInfo() -> PillInfo {
-        let store = TaskStore.shared
-        return PillInfo.make(items: TaskStore.anyOn ? store.items : [], since: store.workingSince,
-                             category: { store.categoryName($0) }, done: doneFlash, now: Date(), focusEnd: FocusSession.shared.end)
+        PillInfo.make(today: TaskStore.anyOn ? TaskStore.shared.today : TodayTasks(), done: doneFlash, now: Date(), focusEnd: FocusSession.shared.end, mac: SleepTimer.pill())
     }
 
     /// F34 Dock 자리 알약(design 103): 독에 있는 곰에 커서를 0.3초 올려 두면 곰 머리 위에 뜬다(사용자 결정 2026-12-05).
@@ -242,9 +238,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     private func dockHover(_ inside: Bool) {
         dockHoverWork?.cancel()
-        guard inside, !dockPillWanted, InfoMode.current == .hover, !TodayCard.shared.isOpen, !MenuList.shared.isOpen, !FocusPicker.shared.isOpen else { return }   // 오늘 카드·메뉴가 열려 있으면 알약은 안 띄운다
+        guard inside, !dockPillWanted, InfoMode.current == .hover, !MainWindow.shared.isFront, !MenuList.shared.isOpen else { return }   // 합친 창이 맨 앞이거나 메뉴가 열려 있으면 알약은 안 띄운다
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.spot == .dock, !TodayCard.shared.isOpen, !MenuList.shared.isOpen else { return }
+            guard let self, self.spot == .dock, !MainWindow.shared.isFront, !MenuList.shared.isOpen else { return }
             self.dockPillWanted = true
             self.updateDockPill()
             self.watchDockPillLeave()
@@ -273,15 +269,14 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         let mine = spot == .dock && pet.isVisible && (first.map { $0 === self } ?? true)
         let focus = FocusSession.shared.isOn   // 집중하는 동안은 커서가 없어도 남은 시간을 띄워 둔다(사용자 결정 2026-12-22)
         guard mine, InfoMode.current.shows(hovered: dockPillWanted, focus: focus), DockWatch.info.bottom,
-              !TodayCard.shared.isOpen, !MenuList.shared.isOpen, !FocusPicker.shared.isOpen else {
+              !MainWindow.shared.isFront, !MenuList.shared.isOpen else {
             if spot != .dock { dockPillWanted = false }
-            if let d = dockPill, d.panel.isVisible { d.hide(); setRowKeys(0) }
+            if let d = dockPill, d.panel.isVisible { d.hide() }
             return
         }
         let d = dockPill ?? {
             let d = DockPill()
-            d.onClick = { [weak self] in self?.openToday() }
-            d.onExpand = { [weak self, weak d] on in self?.setRowKeys(on ? d?.info.rows.count ?? 0 : 0) }
+            d.onClick = { [weak self] in self?.openMain(.today) }
             dockPill = d
             return d
         }()
@@ -295,27 +290,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     /// 완료 순간 초록 틴트(3초)
     private var doneFlash: (title: String, at: Date)?
 
-    /// 펼친 동안만 ⌘1~N = 작업 중 N번째 끝내기(접으면 바로 푼다, 권한 없음)
-    private var rowKeys = 0
-    private func setRowKeys(_ n: Int) {
-        guard n != rowKeys else { return }
-        for k in 0..<TaskQueue.limit { HotKey.shared.remove(id: 300 + UInt32(k)) }
-        rowKeys = n
-        let codes = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8]
-        for k in 0..<min(n, codes.count) {
-            _ = HotKey.shared.add(id: 300 + UInt32(k), keyCode: UInt32(codes[k]), modifiers: UInt32(cmdKey)) {
-                let w = TaskStore.shared.working
-                if k < w.count { TaskStore.shared.complete(w[k]) }
-            }
-        }
-    }
-
     /// Dock 전용 끌기: 빼꼼한 채 독 막대 위에서 좌우로만. 다른 모니터로 끌면 그 모니터로 간다
     private func dockDragged(by delta: CGVector) {
         if dragOrigin == nil {
             touched()
             stopMoving()
-            TodayCard.shared.close(); MenuList.shared.close(); hideDockPill()
+            MenuList.shared.close(); hideDockPill()
             dragOrigin = pet.frame.origin
         }
         let m = NSEvent.mouseLocation
@@ -332,7 +312,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
             tossID += 1
             petView.react(.drag)
             if spot.isDocked {   // 알약을 잡으면 보통 펫 크기로 돌아와 커서 아래에 온다
-                TodayCard.shared.close()   // 알약 기준으로 놓인 카드는 닫는다
                 spot = .free
                 updateDockPill()   // 끄는 동안 Dock 알약이 남지 않게
                 hoverWork?.cancel()
@@ -526,7 +505,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     deinit { chipTimer?.invalidate() }
 
     /// F34: 잠 안 자기 켜짐 → 각성 얼굴
-    func setAwake(_ on: Bool) { petView.awake = on }
+    func setAwake(_ on: Bool) { petView.awake = on; refreshPill() }
+    /// 켜져 있는 Mac 잠자기·계속 켜 두기를 알약에
+    func refreshPill() {
+        if let i = petView.island { petView.island = islandContent(expanded: i.expanded) }
+        updateDockPill()
+    }
 
     func setResting(_ on: Bool) {
         petView.breathing = on
@@ -545,11 +529,11 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         toggleMenu()
     }
 
-    /// F27 10번: 원형 메뉴 '캡처' — 오늘 찍은 캡처 띠
+    /// 오늘 찍은 캡처 띠
     func openCaptureStrip() { CaptureStrip.shared.toggle(near: bodyFrame, in: screen.visibleFrame) }
-
-    /// 빠른 실행 명령 바
-    func openQuickRun() { QuickRunWindow.shared.open() }
+    func openFolderDrawer() { openDrawer(pinned: false) }
+    /// 새로 뜨는 창이 곁에 놓일 자리
+    var place: (spot: Spot, body: CGRect, visible: CGRect) { (spot, bodyFrame, screen.visibleFrame) }
 
     /// F34: 왼쪽 한 번 누르기 = 설정에서 고른 동작(기본 오늘 카드, 사용자 결정 2026-12-05). 만세·삐침 동작 없음
     func petClicked() {
@@ -559,87 +543,55 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if petView.island?.expanded == true { place(animated: false) }
         let id = ClickAction.current
         if id == ClickAction.menu { toggleMenu(); return }
-        if id == "today", TodayCard.shared.isOpen { TodayCard.shared.close(); return }
         MenuList.shared.close()
-        menuGroups.joined().first { $0.id == id }?.action?() ?? openToday()
+        Actions.perform(Actions.clicks[id] ?? "today", self)
     }
 
-    /// 오늘 카드(세로 메뉴·Dock 알약에서). 꺼내 둔 곰은 아래에, 펫을 옮기면 따라온다. `typing` = 할 일 적기(입력에 커서)
-    private func openToday(typing: Bool = false) {
-        FirstUse.mark(typing ? .write : .today)
-        stopWalk()   // 카드가 걷는 펫을 따라 움직이지 않게
-        TodayCard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.openSettings() }   // 누른 펫의 설정
-        TodayCard.shared.mascot = petView.character?.image(.happy)
-        MenuList.shared.close()   // 열린 것은 앱 전체에서 하나
-        TaskBoard.shared.close()
-        if TodayCard.shared.isOpen, !typing { TodayCard.shared.close(); return }
+    /// 합친 창. 곰 옆에 띄우고, 맨 앞에서 같은 탭을 다시 부르면 닫는다. `typing` = 할 일 적기(입력에 커서)
+    private func openMain(_ tab: MainWindow.Tab, typing: Bool = false) {
+        FirstUse.mark(tab == .all ? .board : tab == .focus ? .focus : typing ? .write : .today)
+        stopWalk()
+        MenuList.shared.close()
         hideDockPill()
-        if !TodayCard.shared.isOpen {
-            TodayCard.shared.onClose = { [weak self] in self?.updateDockPill() }   // 정보 보기 '항상'이면 알약이 돌아온다
-            // F34: 메뉴처럼 자리마다 여는 방향(Dock = 곰 머리 위, 사용자 결정 2026-12-05)
-            TodayCard.shared.open(near: { [weak self] in self?.bodyFrame ?? .zero }, in: screen.visibleFrame, below: spot == .free, parent: pet,
-                                  placer: { [weak self] size in
-                                      guard let self else { return nil }
-                                      return MenuPlace.frame(spot: self.spot, body: self.bodyFrame, size: size, in: self.screen.visibleFrame)
-                                  })
-        }
-        if typing { TodayCard.shared.focusInput() }
+        MainWindow.shared.show(tab, typing: typing, host: .init(place: { [weak self] in
+            guard let self else { return (.dock, .zero, NSScreen.main?.visibleFrame ?? .zero) }
+            return (self.spot, self.bodyFrame, self.screen.visibleFrame)
+        }, mascot: petView.character?.image(.happy), openSettings: { [weak self] in SettingsWindow.shared.open("tasks", pet: self) }))
     }
 
-    /// F34 세로 메뉴 칸(design 0-1③ + plan Q3: 원형 칸 기능은 둘째 묶음). id는 F21 칸 순서 저장 이름(옛 원형 칸 id 그대로)
+    /// 오른쪽 클릭 메뉴 9줄(이름과 동작은 Actions)
     private var menuGroups: [[MenuList.Item]] {
-        [[MenuList.Item(id: "today", title: "투데이뷰", symbol: "list.bullet") { [weak self] in self?.openToday() },
-          MenuList.Item(id: "board", title: "작업 보드", symbol: "square.grid.3x2") { [weak self] in self?.openBoard() },
-          MenuList.Item(id: "write", title: "할 일 적기", symbol: "plus") { [weak self] in self?.openToday(typing: true) },
-          MenuList.Item(id: "focus", title: FocusSession.shared.isOn ? "집중 그만" : "집중", symbol: "timer") { [weak self] in self?.focusTapped() }],
-         [MenuList.Item(id: "quickrun", title: "빠른 실행", symbol: "bolt") { [weak self] in self?.openQuickRun() },
-          MenuList.Item(id: "drawer", title: "폴더 서랍", symbol: "folder") { [weak self] in self?.openDrawer(pinned: false) },
-          MenuList.Item(id: "capture", title: "캡처", symbol: "camera.viewfinder") { [weak self] in self?.openCaptureStrip() },
-          MenuList.Item(id: "awake", title: Awake.shared.isOn ? "잠 안 자기 끄기" : "잠 안 자기", symbol: "cup.and.saucer") {
-              Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
-          },
-          MenuList.Item(id: "pet", title: canRetire || DockOnly.on ? "들여보내기" : "펫 꺼내기", symbol: "pawprint") { [weak self] in
-              guard let self else { return }
-              if DockOnly.on {
-                  App.petsHidden = true
-                  DoneToast.show(text: "곰을 들여보냈어요. 메뉴 막대 아이콘에서 다시 꺼내요", symbol: "pawprint")
-                  return
-              }
-              self.canRetire ? self.onRetire(self) : self.onTakeOut()
-          },
-          MenuList.Item(id: "settings", title: "설정…", symbol: "gearshape") { [weak self] in self?.openSettings() }]]
+        Actions.menuGroups(petTitle: canRetire || DockOnly.on ? "들여보내기" : "꺼내기") { [weak self] id in
+            guard let self else { return }
+            Actions.perform(id, self)
+        }
     }
-
-    /// F34 8단계: 한 번 누르기 = 세로 메뉴(여는 방향은 자리마다)
-    /// F34 10단계: 작업 보드(화면 가운데 큰 창, 한 번에 하나만)
-    private func openBoard() {
-        FirstUse.mark(.board)
-        if TodayCard.shared.isOpen { TodayCard.shared.close() }
-        TaskBoard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.openSettings() }
-        TaskBoard.shared.open(on: screen)
+    /// 메뉴의 '들여보내기'
+    func petMenuTapped() {
+        if DockOnly.on {
+            App.petsHidden = true
+            DoneToast.show(text: "곰을 들여보냈어요. 메뉴 막대 아이콘에서 다시 꺼내요", symbol: "pawprint")
+            return
+        }
+        canRetire ? onRetire(self) : onTakeOut()
     }
 
     /// F34 11단계 전역 단축키 · 메뉴 막대 메뉴에서
     func runShortcut(_ s: AppShortcut, fromMenu: Bool = false) {
         switch s {
-        case .today: openToday()
-        case .write: openToday(typing: true)
-        case .board: TaskBoard.shared.isOpen ? TaskBoard.shared.close() : openBoard()
+        case .today: openMain(.today)
+        case .write: openMain(.today, typing: true)
+        case .board: openMain(.all)
         case .focus:
-            // 단축키는 마지막에 고른 시간으로 바로 시작. 메뉴에서 열었거나 처음이면 시간부터 고른다
+            // 단축키는 마지막에 고른 시간으로 바로 시작. 메뉴에서 열었거나 처음이면 집중 탭을 연다
             if !FocusSession.shared.isOn, !fromMenu, let m = FocusSession.chosen { FocusSession.shared.start(minutes: m) } else { focusTapped() }
         }
     }
 
-    /// 집중 중이면 그만두고, 아니면 곰 위에 시간 고르기를 연다
+    /// 집중 중이면 그만두고, 아니면 집중 탭을 연다
     private func focusTapped() {
         FirstUse.mark(.focus)
-        if FocusSession.shared.isOn { FocusSession.shared.stop(); return }
-        MenuList.shared.close(); TodayCard.shared.close()
-        FocusPicker.shared.open(at: MenuPlace.frame(spot: spot, body: bodyFrame, size: FocusPicker.size, in: screen.visibleFrame)) { [weak self] in
-            self?.updateDockPill()
-        }
-        hideDockPill()
+        if FocusSession.shared.isOn { FocusSession.shared.stop() } else { openMain(.focus) }
     }
     var headImage: NSImage? { petView.character?.head }
     /// 처음 실행: Dock 뒤에서 올라온다(design 처음 실행)
@@ -696,10 +648,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     private func wanderTick() {
         // Dock: 1분에 한 번쯤 앞발로 톡톡(한가할 때만, 집중 중에는 안 함)
         if spot == .dock, isVisible, !resting, !hovering, dragOrigin == nil, petView.base == .idle, !FocusSession.shared.isOn,
-           !MenuList.shared.isOpen, !TodayCard.shared.isOpen, Double.random(in: 0..<1) < 0.07 { petView.play(Sprite.tap) }
+           !MenuList.shared.isOpen, !MainWindow.shared.isFront, Double.random(in: 0..<1) < 0.07 { petView.play(Sprite.tap) }
         guard spot == .free, isVisible, stepTimer == nil, !resting, !hovering, petView.base == .idle, petView.island == nil,
               pet.childWindows?.contains(where: \.isVisible) != true,   // 설정·서랍·소식 창이 붙어 있으면 창까지 끌려간다
-              !FocusSession.shared.isOn, MenuList.shared.owner !== self || !MenuList.shared.isOpen, !TodayCard.shared.isOpen,
+              !FocusSession.shared.isOn, MenuList.shared.owner !== self || !MenuList.shared.isOpen, !MainWindow.shared.isFront,
               Double.random(in: 0..<1) < 0.35 else { return }
         let v = screen.visibleFrame
         let goal = Walk.target(x: pet.frame.minX, width: pet.frame.width, in: v, roll: Double.random(in: 0..<1))
@@ -736,8 +688,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     private func toggleMenu() {
-        if TodayCard.shared.isOpen { TodayCard.shared.close() }
-        TaskBoard.shared.close()
         let wasOpen = MenuList.shared.isOpen && MenuList.shared.owner === self
         MenuList.shared.toggle(owner: self, window: pet, groups: menuGroups) { [weak self] size in
             guard let self else { return .zero }
@@ -767,6 +717,9 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if NSEvent.modifierFlags.contains(drawerKey) { wheel.close(); openDrawer(pinned: false); return }
         // F27: 원형 변환 — 곰 위에 둥근 칸
         let center = Geometry.visibleCenter(of: bodyFrame, in: screen.visibleFrame)
+        wheel.onClose = { [weak self] in
+            if let self, self.petView.base == .fileNear { self.petView.react(self.calm) }
+        }
         wheel.open(items: convertItems(for: urls), files: urls, center: center, in: screen.visibleFrame, onCenterDrop: { [weak self] in
             self?.say("둘레의 칸 위에 놓아 주세요")
         }, onParentDrop: { [weak self] in self?.say("칸에 잠깐 올려 두면 고를 수 있는 칸이 펼쳐져요") })
@@ -788,6 +741,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
     }
 
     private let wheel = ConvertWheel()
+
+    // 링크·글을 끌어다 놓으면 알림 예약
+    func petTextNear(_ near: Bool) {
+        if near { touched(); stopMoving(); petView.react(.fileNear) } else if petView.base == .fileNear { petView.react(calm) }
+    }
+    func petTextDropped(_ item: LaterItem) { LaterCard.pick(item) }
 
     private func convertItems(for urls: [URL]) -> [WheelItem] {
         let ops = ConvertOp.options(for: urls)
@@ -819,6 +778,10 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         if items.count <= 1, ConvertOp.options(for: urls) == [.zip] {
             items.insert(WheelItem(title: "다른 변환 없음", isFormat: false, detail: "이 형식은 아직 못 바꿔요") { [weak self] in self?.wheel.close() }, at: 0)
         }
+        items.append(WheelItem(title: "알림 예약", isFormat: false, detail: "정한 시각에\n다시 꺼내 줘요") { [weak self] in
+            self?.wheel.close()
+            LaterCard.pick(LaterItem(files: urls))
+        })
         return items
     }
 
@@ -859,6 +822,12 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         ("command", "⌘ Command", .command), ("shift", "⇧ Shift", .shift),
     ]
 
+    /// "⌥"
+    static var drawerKeyTitle: String {
+        let id = UserDefaults.standard.string(forKey: "drawerKey")
+        return String((drawerKeys.first { $0.id == id } ?? drawerKeys[0]).title.prefix(1))
+    }
+
     private var drawerKey: NSEvent.ModifierFlags {
         let id = UserDefaults.standard.string(forKey: "drawerKey")
         return Self.drawerKeys.first { $0.id == id }?.flag ?? .option
@@ -866,659 +835,8 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
 
     // MARK: 설정
 
-    private var settingsPanel: FloatingPanel?
-    private weak var settingsTabs: SettingsTabs?
-    private var settingsKeepAlive: [AnyObject] = []
-    private var settingsMonitor: Any?
-
-    /// 메뉴 막대에서: 펫이 숨어 있어도 연다(화면 가운데)
-    func openSettingsFromMenu() {
-        NSApp.activate(ignoringOtherApps: true)
-        openSettings()
-    }
-
-    private func openSettings() {
-        guard settingsPanel == nil else { settingsTabs?.showNext(); return }
-
-        func popup(_ items: [String], selected: Int, _ pick: @escaping (Int) -> Void) -> NSPopUpButton {
-            let p = NSPopUpButton()
-            let menu = NSMenu()
-            for (i, title) in items.enumerated() { menu.addItem(ClosureMenuItem(title) { pick(i) }) }
-            p.menu = menu
-            p.selectItem(at: max(selected, 0))
-            return p
-        }
-        func check(_ on: Bool, _ toggle: @escaping (Bool) -> Void) -> NSView { SettingsTabs.toggle(on, toggle) }
-        // F34: 크기는 세 단계(픽셀 그림을 정수 배율로만 키움)
-        settingsKeepAlive = []
-        let sizeRow = popup(["작게", "보통", "크게"], selected: sizeStep - 1) { [weak self] in self?.sizeStep = $0 + 1 }
-
-        func hint(_ text: String) -> NSTextField {
-            let t = NSTextField(labelWithString: text)
-            t.font = .systemFont(ofSize: 11)
-            t.textColor = .secondaryLabelColor
-            return t
-        }
-        let label = NSTextField.init(labelWithString:)
-
-        // 키보드(F12, 모든 펫 공통): 한영 전환 상태 줄과 키 반복 슬라이더
-        let kbStatus = hint("")
-        let permissionButton = ClosureButton("권한 열기") {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
-        }
-        let longPressSwitch = SettingsTabs.toggle(SwitchOptions.longPressCaps) { on in
-            SwitchOptions.longPressCaps = on
-            KeySwitcher.shared.apply()
-        }
-        func refreshKeyboard() {
-            let ks = KeySwitcher.shared
-            let active = ks.anyActive   // F31: 전체 끔이어도 '켬' 키보드가 있으면 켜짐
-            // 권한을 준 뒤 설정을 다시 열면 그때 감지를 시작한다
-            if active, ks.hasPermission, !ks.running { ks.apply() }
-            if ks.running, !ks.hasPermission { ks.stop() }   // 권한을 거둔 뒤 Caps Lock이 먹통이 되지 않게
-            permissionButton.isHidden = !(active && !ks.hasPermission)
-            longPressSwitch.isEnabled = ks.activeKeys.contains(.capsLock) || (!active && KeySwitcher.key == .capsLock)   // ①은 Caps에만
-            kbStatus.stringValue =
-                !active ? "켜면 입력 모니터링 권한을 물어요"
-                : !ks.hasPermission ? "입력 모니터링 권한이 필요해요"
-                : !InputSources.available ? "한국어·영문 입력 소스를 모두 켜 주세요"
-                : ks.activeKeys.contains(.capsLock) ? "비정상 종료 뒤엔 다시 켜거나 재시동하면 Caps Lock이 돌아와요"
-                : "그 키만 눌렀다 떼면 바뀌어요"
-        }
-        refreshKeyboard()
-        // F31 ③ 내부 전환 키: 다른 시스템 단축키가 쓰는 키는 흐리게
-        func internalKeyPopup() -> NSPopUpButton {
-            let keys = InternalKey.allCases
-            let p = popup(keys.map(\.title), selected: keys.firstIndex(of: InternalKey.current) ?? 0) { i in
-                InternalKey.current = keys[i]
-                InternalKey.chosen = true
-                KeySwitcher.shared.apply()
-                refreshKeyboard()
-            }
-            p.menu?.autoenablesItems = false
-            let hotkeys = SystemShortcut.all()
-            for (i, k) in keys.enumerated() where k != InternalKey.current && SystemShortcut.usedByOthers(k.keyCode, in: hotkeys) {
-                p.menu?.item(at: i)?.isEnabled = false
-            }
-            return p
-        }
-        // F31 ④ 키보드별: 연결된 키보드와 기억한 키보드
-        func keyboardRows() -> [[NSView]] {
-            let connected = Keyboards.connected()
-            Keyboards.remember(connected)
-            let ids = Keyboards.saved.keys.sorted { a, b in
-                let ca = connected.contains { $0.id == a }, cb = connected.contains { $0.id == b }
-                return ca != cb ? ca : (Keyboards.saved[a]?["name"] ?? a) < (Keyboards.saved[b]?["name"] ?? b)
-            }
-            let keyChoices: [SwitchKey?] = [nil] + SwitchKey.allCases
-            var rows: [[NSView]] = ids.map { id in
-                let isOn = connected.contains { $0.id == id }
-                let name = label(Keyboards.saved[id]?["name"] ?? id)
-                if !isOn { name.textColor = .secondaryLabelColor }
-                let use = popup(DeviceUse.allCases.map(\.title), selected: DeviceUse.allCases.firstIndex(of: Keyboards.use(id)) ?? 1) { i in
-                    Keyboards.set(id, use: DeviceUse.allCases[i])
-                    KeySwitcher.shared.apply()
-                    refreshKeyboard()
-                }
-                let key = popup(keyChoices.map { $0?.title ?? "기본값" }, selected: keyChoices.firstIndex(of: Keyboards.key(id)) ?? 0) { i in
-                    Keyboards.set(id, key: keyChoices[i])
-                    KeySwitcher.shared.apply()
-                    refreshKeyboard()
-                }
-                var controls: [NSView] = [key, use]
-                if !isOn {
-                    let forget = ClosureButton("지우기") {}
-                    forget.handler = { [weak name, weak use, weak key, weak forget] in
-                        Keyboards.forget(id)
-                        name?.stringValue += " (지움)"
-                        [use, key, forget].forEach { $0?.isEnabled = false }
-                    }
-                    controls.append(forget)
-                }
-                let box = NSStackView(views: controls)
-                box.spacing = 6
-                return [name, box, hint(isOn ? "연결됨" : "연결 안 됨")]
-            }
-            if rows.isEmpty { rows = [[NSView(), hint("키보드를 찾지 못했어요. 위의 설정이 모든 키보드에 쓰여요")]] }
-            rows.append([NSView(), hint("기본값은 위의 '한 키로 한영 바꾸기'·'쓸 키'를 따라요. 키보드마다 구분되는 건 Caps Lock뿐이에요(오른쪽 ⌘·⌥는 어느 키보드에서 눌렀는지 알 수 없어요)")])
-            return rows
-        }
-        let kbStatusRow = NSStackView(views: [kbStatus, permissionButton])
-        kbStatusRow.spacing = 6
-        func repeatRow(_ key: String) -> NSView {
-            let r = KeyRepeat.range(key)
-            let value = min(max(KeyRepeat.read(key) ?? KeyRepeat.fallback(key), r.lowerBound), r.upperBound)
-            // 숫자 칸: ms를 키보드로 적고 ↩(또는 칸을 벗어나면) 적용. 시스템 단위(1/60초)에 맞춰 가장 가까운 값으로 고친다
-            let ms = NSTextField(string: "")
-            ms.alignment = .right
-            ms.widthAnchor.constraint(equalToConstant: 52).isActive = true
-            ms.cell?.sendsActionOnEndEditing = true
-            func show(_ v: Int) { ms.stringValue = "\(KeyRepeat.ms(v))" }
-            show(value)
-            let slider = NSSlider(value: Double(value),
-                                  minValue: Double(r.lowerBound), maxValue: Double(r.upperBound), target: nil, action: nil)
-            slider.isContinuous = true
-            slider.widthAnchor.constraint(equalToConstant: 150).isActive = true
-            func apply(_ v: Int) {
-                KeyRepeat.set(key, v)
-                show(v)
-                repeatDemo.restart()
-            }
-            let handler = ClosureButton("") {}
-            handler.handler = { [weak slider] in
-                guard let v = slider.map({ Int($0.doubleValue.rounded()) }) else { return }
-                apply(v)
-            }
-            slider.target = handler
-            slider.action = #selector(ClosureButton.performClick(_:))
-            let typed = ClosureButton("") {}
-            typed.handler = { [weak slider, weak ms] in
-                guard let slider, let ms else { return }
-                let current = Int(slider.doubleValue.rounded())
-                guard let n = Double(ms.stringValue.trimmingCharacters(in: .whitespaces)) else { show(current); return }
-                let v = KeyRepeat.value(ms: n, key)
-                slider.doubleValue = Double(v)
-                if v != current { apply(v) } else { show(v) }
-            }
-            ms.target = typed
-            ms.action = #selector(ClosureButton.performClick(_:))
-            settingsKeepAlive += [handler, typed]
-            let row = NSStackView(views: [hint("빠름"), slider, hint("느림"), ms, hint("ms")])
-            row.spacing = 6
-            return row
-        }
-        let repeatDemo = KeyRepeatDemo(frame: CGRect(x: 0, y: 0, width: 360, height: 54))
-        settingsKeepAlive.append(repeatDemo)
-        let initialRow = repeatRow(KeyRepeat.initial), rateRow = repeatRow(KeyRepeat.rate)
-        let restoreButton = ClosureButton("처음 값으로") { [weak self] in
-            KeyRepeat.restore()
-            self?.closeSettings()   // 슬라이더를 되돌린 값으로 다시 그리도록 닫는다
-        }
-        let keyTest = KeyTestField()
-        settingsKeepAlive.append(keyTest)
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발 빌드"
-        let contactNote = hint("버그·기여 문의 · 누르면 주소가 복사돼요")
-        func copyButton(_ text: String) -> NSView {
-            let b = ClosureButton(text) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                contactNote.stringValue = "복사했어요"
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { contactNote.stringValue = "버그·기여 문의 · 누르면 주소가 복사돼요" }
-            }
-            b.bezelStyle = .inline
-            return b
-        }
-        func permission(_ on: Bool) -> NSTextField {
-            let t = NSTextField(labelWithString: on ? "허용됨" : "허용 안 됨")
-            t.textColor = on ? .systemGreen : .secondaryLabelColor
-            return t
-        }
-        let tabs = [
-            SettingsTab(id: "general", title: "일반", symbol: "gearshape", content: SettingsTabs.grid([(nil, [
-                [label("로그인할 때 Tasky 열기"), check(LoginItem.isOn) { LoginItem.set($0) }],
-                [label("폴더 서랍 바로 열기"),
-                 popup(Self.drawerKeys.map(\.title), selected: Self.drawerKeys.firstIndex { $0.id == UserDefaults.standard.string(forKey: "drawerKey") } ?? 0) {
-                     UserDefaults.standard.set(Self.drawerKeys[$0].id, forKey: "drawerKey") }],
-                [NSView(), hint("이 키를 누른 채 곰에 커서를 올리면 자주 가는 폴더 서랍이 열려요. 파일을 끌고 올 때 이 키를 누르고 있으면 서랍에 바로 넣을 수 있어요.")],
-                // F26: 싱잉볼은 꺼 둠(원형 메뉴에서도 뺐다) — 소리 크기 설정도 숨긴다
-                [label("보이는 방식"), popup(["Dock의 곰", "메뉴 막대만(곰 들여보내기)"], selected: App.petsHidden ? 1 : 0) { App.petsHidden = $0 == 1 },
-                 hint("메뉴 막대만: 곰을 숨기고 화면 맨 위 메뉴 막대에 할 일 수·다음 일정을 보여 줘요. 기능은 메뉴 막대 아이콘에서 써요.")],
-                [label("곰 누르기"), popup(ClickAction.choices.map(\.title), selected: ClickAction.choices.firstIndex { $0.id == ClickAction.current } ?? 0) {
-                    ClickAction.current = ClickAction.choices[$0].id },
-                 hint("왼쪽으로 눌렀을 때 열 것을 골라요. 오른쪽 클릭은 늘 메뉴예요.")],
-            ])])),
-            SettingsTab(id: "pet", title: "캐릭터", symbol: "pawprint", content: SettingsTabs.grid([(DockOnly.on ? nil : "이 펫에만 적용 — 펫이 여러 마리면 지금 연 펫만 바뀌어요", (DockOnly.on ? [] : [
-                [NSView(), CharacterPicker(Self.characters.map { ($0.0, $0.0 == "bear" ? "곰 (기본)" : $0.1) }, selected: self.characterName) { [weak self] in self?.characterName = $0 }],
-            ]) + [
-                [label("크기"), sizeRow],
-            ]), (DockOnly.on ? nil : "모든 펫에 적용", [
-                [label("정보 보기"), popup(InfoMode.allCases.map(\.title), selected: InfoMode.allCases.firstIndex(of: InfoMode.current) ?? 0) { InfoMode.current = InfoMode.allCases[$0] },
-                 hint("곰 머리 위 알약(지금 할 일·다음 일정)을 언제 띄울지")],
-                [label("펼침 지연"), popup(PillHover.choices.map { "\($0)초" }, selected: PillHover.choices.firstIndex(of: PillHover.dwell) ?? 1) { PillHover.dwell = PillHover.choices[$0] },
-                 hint("알약에 커서를 이만큼 올려 두면 펼쳐져요")],
-                [label("테마"), popup(Theme.allCases.map(\.title), selected: Theme.allCases.firstIndex(of: Theme.current) ?? 0) { Theme.current = Theme.allCases[$0] },
-                 hint("알약·투데이뷰·메뉴·작업 보드에 함께 적용돼요")],
-            ])])),
-            SettingsTab(id: "keyboard", title: "키보드", symbol: "keyboard", content: SettingsTabs.grid([
-                ("여기서 쳐 보기", [[NSView(), keyTest]]),
-                ("한영 전환", [
-                [label("한 키로 한영 바꾸기"), check(KeySwitcher.enabled) { on in
-                    KeySwitcher.enabled = on
-                    KeySwitcher.shared.apply(ask: on)
-                    refreshKeyboard()
-                }],
-                [label("쓸 키"), popup(SwitchKey.allCases.map(\.title), selected: SwitchKey.allCases.firstIndex(of: KeySwitcher.key) ?? 0) {
-                    KeySwitcher.key = SwitchKey.allCases[$0]
-                    KeySwitcher.shared.apply()
-                    refreshKeyboard()
-                }],
-                [label("길게 눌러 대문자 고정"), longPressSwitch, hint("Caps Lock을 0.5초 꾹 누르면 대문자 고정. 끄면 한 번만 바뀌어요")],
-                [label("바꿀 때 대문자 고정 유지"), check(SwitchOptions.keepCaps) { SwitchOptions.keepCaps = $0 },
-                 hint("끄면 한/영을 바꿀 때 대문자 고정을 꺼요")],
-                [NSView(), kbStatusRow],
-                [NSView(), hint("Caps Lock: 누르는 순간 바뀌어서 빠르게 쳐도 씹히지 않아요(손쉬운 사용 권한이 켜져 있으면 바뀐 뒤에 다음 글자가 들어가요). 다른 한영 전환 앱과 함께 켜 두면 서로 부딪혀요.")],
-                ]), ("고급", [
-                [label("내부 전환 키"), internalKeyPopup(),
-                 hint("Caps Lock을 이 키로 바꿔 보내고, 시스템 '이전 입력 소스 선택' 단축키도 이 키로 맞춰요. 흐린 키는 다른 단축키가 쓰는 중이에요")],
-                ]), ("키보드별", keyboardRows()), ("키 반복", [
-                [label("꾹 누르고 반복이 시작될 때까지"), initialRow],
-                [NSView(), hint("키(예: ㅋ, ←, ⌫)를 누른 채로 있을 때, 두 번째 글자가 나오기까지 기다리는 시간이에요. 짧을수록 꾹 누르자마자 반복돼요.")],
-                [label("반복 빠르기"), rateRow],
-                [NSView(), hint("반복이 시작된 뒤 글자가 하나씩 나오는 간격이에요. 짧을수록 ⌫로 빨리 지우고 ←→로 빨리 움직여요.")],
-                [label("미리보기"), repeatDemo],
-                [NSView(), hint("키를 꾹 눌렀을 때 지금 값으로 글자가 어떻게 나오는지 보여 줘요(실제 키 입력 아님). 바로 적용되고 계속 유지돼요. 일부 앱은 다시 열어야 적용돼요.")],
-                [NSView(), restoreButton],
-                ]),
-            ])),
-            SettingsTab(id: "clipboard", title: "클립보드", symbol: "doc.on.clipboard", content: self.clipboardSettings()),
-            SettingsTab(id: "snap", title: "창 정리", symbol: "rectangle.split.2x1", content: self.snapSettings()),
-            SettingsTab(id: "capture", title: "화면 캡처", symbol: "camera.viewfinder", content: self.captureSettings()),
-            SettingsTab(id: "tasks", title: "할 일·일정", symbol: "checklist.checked", content: self.taskSettings()),
-            SettingsTab(id: "awake", title: "잠 안 자기", symbol: "cup.and.saucer", content: self.awakeSettings()),
-        ] + (Debug.isOn ? [SettingsTab(id: "debug", title: "개발자", symbol: "hammer", content: {
-                let d = DebugTab()
-                self.settingsKeepAlive.append(d)
-                return d
-            }())] : []) + [
-            SettingsTab(id: "about", title: "정보", symbol: "info.circle", content: SettingsTabs.grid([(nil, [
-                [label("버전"), NSTextField(labelWithString: version)],
-            ] + (Updater.isAvailable ? [
-                [label("업데이트"), ClosureButton("지금 확인") { Updater.checkNow() }],
-                [label("자동으로 확인"), SettingsTabs.toggle(Updater.automatic) { Updater.automatic = $0 }, hint("새 버전이 나오면 알려 줘요")],
-            ] : []) + [
-                [label("문의"), copyButton("nextmade.studio@gmail.com"), contactNote],
-                [label("데이터 저장 위치"), NSTextField(labelWithString: "이 Mac에만"), hint("설정·클립보드 기록·서랍은 이 Mac에만 저장되고 어디로도 보내지 않아요. 할 일·일정은 macOS '미리 알림'·'캘린더' 앱에 저장돼요.")],
-            ]), ("권한 — 쓰는 기능을 켰을 때만 물어요", [
-                [label("입력 모니터링"), permission(CGPreflightListenEventAccess()), hint("한 키로 한영 바꾸기: 어떤 키를 눌렀는지만 판단하고 저장·전송하지 않아요")],
-                [label("손쉬운 사용"), permission(AXIsProcessTrusted()), hint("창 정리: 다른 앱 창의 위치·크기를 바꿔요")],
-                [label("화면 기록"), permission(CGPreflightScreenCaptureAccess()), hint("화면 캡처")],
-                [label("미리 알림"), permission(EKEventStore.authorizationStatus(for: .reminder) == .fullAccess), hint("할 일 읽기·추가·끝내기")],
-                [label("캘린더"), permission(EKEventStore.authorizationStatus(for: .event) == .fullAccess), hint("일정 읽기·추가·고치기")],
-                [label("집중 모드 상태"), permission(FocusState.available), hint("집중 모드일 때 일정·할 일 알림을 띄우지 않으려고 켜져 있는지만 봐요")],
-                [NSView(), ClosureButton("시스템 설정의 개인정보 보호 열기") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security")!) }],
-            ]), ("단축키 한눈에", [
-                [label("투데이뷰·작업 보드·할 일 적기·집중"), NSTextField(labelWithString: AppShortcut.allCases.map { $0.title + " " + $0.statusTitle }.joined(separator: " · ")),
-                 hint("겹침이면 그 키는 Tasky로 오지 않아요. 시스템 설정 > 키보드 > 단축키에서 겹친 키를 끄면 다음 실행부터 걸려요.")],
-                [label("메뉴 막대 설명"), ClosureButton("설명 다시 보기") { FirstUse.reset() }],
-                [label("빠른 실행"), NSTextField(labelWithString: QuickRun.keyTitle.isEmpty ? "꺼짐" : QuickRun.keyTitle)],
-                [label("클립보드 기록"), NSTextField(labelWithString: ClipWatcher.enabled ? HotKey.title() : "꺼짐")],
-                [label("화면 캡처"), NSTextField(labelWithString: Capture.enabled ? CaptureMode.allCases.compactMap { m in m.key.map { m.title + " " + HotKey.title(keyCode: $0.code, modifiers: $0.mods) } }.joined(separator: " · ") : "꺼짐")],
-                [label("창 정리"), NSTextField(labelWithString: SnapController.enabled ? "⌃⌥를 누르고 있으면 도움말" : "꺼짐")],
-                [label("곰"), NSTextField(labelWithString: "누르기: 투데이뷰 · 오른쪽 클릭: 기능 메뉴")],
-            ])])),
-        ]
-        let tabView = SettingsTabs(tabs: tabs) { [weak self] in
-            self?.closeSettings()
-            AppShortcut.actions[.board]?()
-        }
-        settingsTabs = tabView
-        let size = tabView.frame.size
-        // 불투명한 바탕(사용자 결정 2026-12-22): 흐림 재질은 배경화면에 따라 글이 안 보였다
-        let back = NSBox(frame: CGRect(origin: .zero, size: size))
-        back.boxType = .custom
-        back.titlePosition = .noTitle
-        back.borderWidth = 0
-        back.fillColor = .windowBackgroundColor
-        back.contentViewMargins = .zero
-        back.wantsLayer = true
-        back.layer?.cornerRadius = 12
-        back.layer?.masksToBounds = true
-        back.contentView = tabView
-
-        let v = (pet.isVisible ? screen : NSScreen.main ?? screen).visibleFrame
-        // 알약은 접힌 크기 기준(펼친 채 열어도 접히면 붙어 있게)
-        let petFrame = spot.hasPill ? Geometry.islandFrame(spot: spot, expanded: false, center: CGPoint(x: pet.frame.midX, y: pet.frame.midY), in: v) : pet.frame
-        let shown = petFrame.intersection(v).isNull ? petFrame : petFrame.intersection(v)
-        // 펫 위, 안 되면 아래, 둘 다 넘치면 화면 가운데. 옆에 붙은 알약은 알약 옆에(알약이 설정 창을 가리지 않게)
-        var x = min(max(shown.midX - size.width / 2, v.minX + 8), v.maxX - size.width - 8)
-        var y = shown.maxY + 8 + size.height <= v.maxY ? shown.maxY + 8
-            : shown.minY - size.height - 8 >= v.minY ? shown.minY - size.height - 8 : v.midY - size.height / 2
-        if spot.hasPill && spot != .top {
-            x = spot.mirrored ? shown.maxX + 8 : shown.minX - size.width - 8
-            y = min(max(shown.midY - size.height / 2, v.minY + 8), v.maxY - size.height - 8)
-        }
-        let origin = pet.isVisible ? CGPoint(x: x, y: y) : CGPoint(x: v.midX - size.width / 2, y: v.midY - size.height / 2)   // 펫이 숨어 있으면 화면 가운데
-        let panel = FloatingPanel(size: size)
-        panel.keyable = true
-        panel.setFrame(CGRect(origin: origin, size: size), display: false)
-        panel.contentView = back
-        panel.hasShadow = true
-        panel.orderFrontRegardless()
-        panel.makeKey()   // 켜진 스위치가 색으로 보이고 첫 클릭부터 듣는다
-        settingsPanel = panel
-        if pet.isVisible { follow(panel) }
-        // 바깥(다른 앱)을 클릭하면 닫는다
-        settingsMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] _ in self?.closeSettings() }
-    }
-
-    /// 설정 '창 정리' 탭 (F15)
-    private func snapSettings() -> NSView {
-        func label(_ t: String) -> NSTextField { NSTextField(labelWithString: t) }
-        func note(_ t: String) -> NSTextField {
-            let f = NSTextField(wrappingLabelWithString: t)
-            f.font = .systemFont(ofSize: 11)
-            f.textColor = .secondaryLabelColor
-            f.preferredMaxLayoutWidth = 320
-            return f
-        }
-        func check(_ on: Bool, _ toggle: @escaping (Bool) -> Void) -> NSView { SettingsTabs.toggle(on, toggle) }
-        let status = note("")
-        let openPermission = ClosureButton("권한 열기") {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-        }
-        let statusRow = NSStackView(views: [status, openPermission])
-        var rows: [(SnapAction, NSButton, NSTextField)] = []
-        func keyTitle(_ a: SnapAction) -> String { a.key.map { HotKey.title(keyCode: $0.code, modifiers: $0.mods) } ?? "없음" }
-        func refresh() {
-            let snap = SnapController.shared
-            let apps = SnapController.runningSnapApps()
-            openPermission.isHidden = !SnapController.enabled || AXIsProcessTrusted()
-            status.stringValue = !SnapController.enabled ? "꺼져 있어요. 켜면 '손쉬운 사용' 권한을 요청해요."
-                : !AXIsProcessTrusted() ? "손쉬운 사용 권한을 기다리고 있어요. 권한을 주면 바로 켜져요."
-                : apps.isEmpty ? "켜져 있어요. 창을 화면 가장자리로 끌어도 맞춰져요."
-                : "\(apps.joined(separator: ", "))이(가) 켜져 있어 같은 단축키는 겹칠 수 있어요."
-            for (a, button, mark) in rows {
-                button.title = keyTitle(a)
-                switch snap.status[a] {
-                case .system?: mark.stringValue = "겹침(시스템)"; mark.textColor = .systemRed
-                case .taken?: mark.stringValue = "겹침(다른 앱)"; mark.textColor = .systemRed
-                case .ours?: mark.stringValue = "겹침(Tasky 안)"; mark.textColor = .systemRed
-                default: mark.stringValue = ""
-                }
-            }
-        }
-        var keyRows: [[NSView]] = []
-        for a in SnapAction.allCases {
-            let mark = NSTextField(labelWithString: "")
-            mark.font = .systemFont(ofSize: 11)
-            let record = ClosureButton(keyTitle(a)) {}
-            record.handler = { [weak self, weak record] in
-                self?.stopKeyRecorder()
-                record?.title = "키를 누르세요…"
-                HotKey.shared.unregister()
-                SnapController.shared.stop()
-                self?.keyRecorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                    self?.stopKeyRecorder()
-                    // Esc 취소, ⌫만 누르면 지우기. ⌘·⌃·⌥ 중 하나는 있어야 한다
-                    if e.keyCode == 51 && e.modifierFlags.intersection([.command, .control, .option]).isEmpty { a.key = nil }
-                    else if e.keyCode != 53, !e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-                        a.key = (UInt32(e.keyCode), HotKey.carbonModifiers(e.modifierFlags))
-                    }
-                    SnapController.shared.start()
-                    return nil
-                }
-            }
-            let reset = ClosureButton("기본") { a.key = a.defaultKey; SnapController.shared.start() }
-            rows.append((a, record, mark))
-            keyRows.append([label(a.title), NSStackView(views: [record, reset, mark])])
-        }
-        SnapController.shared.onChange = { refresh() }
-        refresh()
-        return SettingsTabs.grid([(nil, [
-            [label("단축키로 창 정리"), check(SnapController.enabled) { SnapController.shared.setEnabled($0) }, note("켜면 '손쉬운 사용' 권한을 물어요")],
-            [NSView(), statusRow],
-            [label("화면 끝으로 끌어 맞추기"), check(SnapController.dragOn) { SnapController.dragOn = $0 }, note("창을 왼쪽·오른쪽·위 끝이나 모서리로 끌어요")],
-            [NSView(), note("단축키 버튼을 누르고 새 키를 누르세요. ⌫는 지우기, Esc는 취소예요.")],
-        ] + keyRows)])
-    }
-
-    /// 설정 '화면 캡처' 탭 (F22)
-    /// F23·F30 잠 안 자기 설정
-    private func awakeSettings() -> NSView {
-        func popup(_ items: [String], selected: Int, _ pick: @escaping (Int) -> Void) -> NSPopUpButton {
-            let p = NSPopUpButton()
-            let menu = NSMenu()
-            for (i, title) in items.enumerated() { menu.addItem(ClosureMenuItem(title) { pick(i) }) }
-            p.menu = menu
-            p.selectItem(at: max(selected, 0))
-            return p
-        }
-        func note(_ t: String) -> NSTextField {
-            let f = NSTextField(wrappingLabelWithString: t)
-            f.font = .systemFont(ofSize: 11); f.textColor = .secondaryLabelColor; f.preferredMaxLayoutWidth = 320
-            return f
-        }
-        let status = note("확인하는 중이에요.")
-        let remove = ClosureButton("권한 제거") {}
-        remove.isHidden = true
-        var after: () -> Void = {}
-        let lid = SettingsTabs.toggle(Awake.lidAwake) { on in Awake.setLidAwake(on); after() }
-        func refresh() {
-            lid.state = Awake.lidAwake ? .on : .off
-            DispatchQueue.global(qos: .userInitiated).async {   // sudo로 확인해서 느리다. 화면을 멈추지 않게 뒤에서
-                let ok = LidSleep.installed
-                DispatchQueue.main.async {
-                    status.stringValue = ok ? "관리자 권한이 설치되어 있어요(뚜껑 막기 명령 두 개만)." : "처음 켤 때 관리자 암호를 한 번 물어요."
-                    remove.isHidden = !ok
-                }
-            }
-        }
-        after = refresh
-        remove.handler = { Awake.removePermission(); refresh() }
-        refresh()
-        return SettingsTabs.grid([(nil, [
-            [NSTextField(labelWithString: "기본 시간"),
-             popup(Awake.choices.map(\.title), selected: Awake.choices.firstIndex { $0.minutes == Awake.minutes } ?? 0) { Awake.minutes = Awake.choices[$0].minutes }],
-            [NSView(), note("메뉴 막대 아이콘을 오른쪽 클릭하면 이 시간만큼 켜져요.")],
-            [NSTextField(labelWithString: Awake.lidTitle), lid],
-            [NSView(), note("잠 안 자기가 켜진 동안 뚜껑을 닫아도 Mac이 잠들지 않아요. 닫은 채 가방에 넣으면 뜨거워질 수 있어요.")],
-            [NSTextField(labelWithString: "배터리 보호"),
-             popup(Awake.batteryChoices.map { "\($0)% 아래면 풀기" }, selected: Awake.batteryChoices.firstIndex(of: Awake.lidBattery) ?? 2) {
-                 Awake.lidBattery = Awake.batteryChoices[$0]; Awake.shared.syncLid(); Awake.shared.onChange?() }],
-            [NSView(), status],
-            [NSView(), remove],
-        ])])
-    }
-
-    private func captureSettings() -> NSView {
-        func label(_ t: String) -> NSTextField { NSTextField(labelWithString: t) }
-        func note(_ t: String) -> NSTextField {
-            let f = NSTextField(wrappingLabelWithString: t)
-            f.font = .systemFont(ofSize: 11)
-            f.textColor = .secondaryLabelColor
-            f.preferredMaxLayoutWidth = 320
-            return f
-        }
-        let status = note("")
-        let openPermission = ClosureButton("권한 열기") { Capture.openPermission() }
-        let folder = ClosureButton(Capture.folder.lastPathComponent) {}
-        folder.handler = { [weak folder] in
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.canCreateDirectories = true
-            panel.directoryURL = Capture.folder
-            NSApp.activate(ignoringOtherApps: true)
-            if panel.runModal() == .OK, let url = panel.url { Capture.folder = url; folder?.title = url.lastPathComponent }
-        }
-        var rows: [(CaptureMode, NSButton, NSTextField)] = []
-        func keyTitle(_ m: CaptureMode) -> String { m.key.map { HotKey.title(keyCode: $0.code, modifiers: $0.mods) } ?? "없음" }
-        func refresh() {
-            let granted = Capture.hasPermission
-            openPermission.isHidden = granted
-            status.stringValue = !Capture.enabled ? "단축키가 꺼져 있어요. 메뉴 막대 메뉴로는 언제든 찍을 수 있어요."
-                : granted ? "켜져 있어요. 찍으면 클립보드에 복사되고 오른쪽 아래에 미리보기가 떠요."
-                : "화면 기록 권한이 필요해요. 권한을 켠 뒤 Tasky를 다시 열어야 할 수 있어요."
-            for (m, button, mark) in rows {
-                button.title = keyTitle(m)
-                switch Capture.shared.status[m] {
-                case .system?: mark.stringValue = "겹침(시스템)"; mark.textColor = .systemRed
-                case .taken?: mark.stringValue = "겹침(다른 앱)"; mark.textColor = .systemRed
-                case .ours?: mark.stringValue = "겹침(Tasky 안)"; mark.textColor = .systemRed
-                default: mark.stringValue = ""
-                }
-            }
-        }
-        var keyRows: [[NSView]] = []
-        for m in CaptureMode.allCases {
-            let mark = NSTextField(labelWithString: "")
-            mark.font = .systemFont(ofSize: 11)
-            let record = ClosureButton(keyTitle(m)) {}
-            record.handler = { [weak self, weak record] in
-                self?.stopKeyRecorder()
-                record?.title = "키를 누르세요…"
-                HotKey.shared.unregister()
-                SnapController.shared.stop()
-                Capture.shared.stop()
-                self?.keyRecorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                    self?.stopKeyRecorder()
-                    // Esc 취소, ⌫만 누르면 지우기. ⌘·⌃·⌥ 중 하나는 있어야 한다
-                    if e.keyCode == 51 && e.modifierFlags.intersection([.command, .control, .option]).isEmpty { m.key = nil }
-                    else if e.keyCode != 53, !e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-                        m.key = (UInt32(e.keyCode), HotKey.carbonModifiers(e.modifierFlags))
-                    }
-                    Capture.shared.start()
-                    return nil
-                }
-            }
-            let reset = ClosureButton("기본") { m.key = m.defaultKey; Capture.shared.start() }
-            rows.append((m, record, mark))
-            keyRows.append([label(m.title), NSStackView(views: [record, reset, mark])])
-        }
-        Capture.shared.onChange = { refresh() }
-        refresh()
-        return SettingsTabs.grid([(nil, [
-            [label("단축키로 화면 캡처"), SettingsTabs.toggle(Capture.enabled) { Capture.shared.setEnabled($0) }, note("켜면 '화면 기록' 권한을 물어요")],
-            [NSView(), NSStackView(views: [status, openPermission])],
-            [NSView(), note("단축키 버튼을 누르고 새 키를 누르세요. ⌫는 지우기, Esc는 취소예요.")],
-        ] + keyRows + [
-            [label("저장 폴더"), folder, note("편집 창에서 ⌘S를 누르면 여기에 PNG로 저장해요")],
-        ])])
-    }
-
-    /// 설정 '할 일·일정' 탭 (F24)
-    private func taskSettings() -> NSView {
-        func label(_ t: String) -> NSTextField { NSTextField(labelWithString: t) }
-        func note(_ t: String) -> NSTextField {
-            let f = NSTextField(wrappingLabelWithString: t)
-            f.font = .systemFont(ofSize: 11)
-            f.textColor = .secondaryLabelColor
-            f.preferredMaxLayoutWidth = 320
-            return f
-        }
-        let store = TaskStore.shared
-        let nudges = [0, 15, 30, 60, 120]
-        func choice(_ titles: [String], selected: Int, _ pick: @escaping (Int) -> Void) -> NSPopUpButton {
-            let p = NSPopUpButton()
-            for (i, t) in titles.enumerated() { p.menu?.addItem(ClosureMenuItem(t) { pick(i) }) }
-            p.selectItem(at: selected)
-            return p
-        }
-        func status(_ type: EKEntityType, on: Bool) -> String {
-            !on ? "꺼져 있어요" : !TaskStore.canAsk(type) ? "앱으로 실행해야 해요(dist/Tasky.app)"
-                : TaskStore.granted(type) ? "켜져 있어요" : "권한이 필요해요. 권한을 켠 뒤 Tasky를 다시 열어야 할 수 있어요."
-        }
-        let remStatus = note(""), evStatus = note("")
-        let remOpen = ClosureButton("권한 열기") { TaskStore.openPermission(.reminder) }
-        let evOpen = ClosureButton("권한 열기") { TaskStore.openPermission(.event) }
-        let remList = NSPopUpButton(), evList = NSPopUpButton()
-        func fill(_ popup: NSPopUpButton, _ cals: [EKCalendar], selected: EKCalendar?, key: String) {
-            popup.removeAllItems()
-            for c in cals {
-                let item = ClosureMenuItem(c.title) { UserDefaults.standard.set(c.calendarIdentifier, forKey: key) }
-                popup.menu?.addItem(item)
-                if c.calendarIdentifier == selected?.calendarIdentifier { popup.select(item) }
-            }
-            popup.isEnabled = !cals.isEmpty
-        }
-        // F34: 작업 보드 카테고리 = 미리 알림 목록. 켜고 끄기(연결만 바뀌고 목록은 그대로)와 새로 만들기
-        let catBox = NSStackView()
-        catBox.orientation = .vertical; catBox.alignment = .leading; catBox.spacing = 8
-        let catProblem = note(""); catProblem.textColor = .systemRed
-        func refreshCategories() {
-            let lists = store.reminderAccess == .ok ? store.store.calendars(for: .reminder).filter(\.allowsContentModifications) : []
-            let on = store.categoryIDs
-            var rows: [NSView] = lists.map { c in
-                let id = c.calendarIdentifier
-                let dot = NSTextField(labelWithString: "●"); dot.font = .systemFont(ofSize: 10); dot.textColor = c.color ?? .systemGray
-                let name = label(c.title); name.lineBreakMode = .byTruncatingTail
-                name.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                let sw = SettingsTabs.toggle(on.contains(id)) { isOn in
-                    store.categoryIDs = store.categoryIDs.filter { $0 != id } + (isOn ? [id] : [])
-                }
-                sw.setAccessibilityLabel(c.title)
-                let row = NSStackView(views: [dot, name, NSView(), sw])
-                row.widthAnchor.constraint(equalToConstant: SettingsTabs.width - 76).isActive = true
-                return row
-            }
-            if rows.isEmpty { rows = [note("위에서 '할 일'을 켜고 권한을 주면 미리 알림 목록이 여기에 보여요.")] }
-            catBox.setViews(rows, in: .leading)
-            SettingsTabs.refit(catBox)
-        }
-        let catName = NSTextField()
-        catName.placeholderString = "새 카테고리 이름"
-        catName.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        let catAdd = ClosureButton("추가") {
-            let name = catName.stringValue.trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty else { return }
-            let problem = store.addCategories([name])
-            catProblem.stringValue = problem ?? ""
-            if problem == nil { catName.stringValue = "" }
-            refreshCategories()
-        }
-        catName.target = catAdd; catName.action = #selector(NSButton.performClick(_:))
-        (catName.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false   // ↩일 때만(칸을 벗어났다고 목록을 만들지 않게)
-        func refresh() {
-            remStatus.stringValue = status(.reminder, on: TaskStore.remindersOn)
-            evStatus.stringValue = status(.event, on: TaskStore.eventsOn)
-            remOpen.isHidden = !TaskStore.remindersOn || !TaskStore.canAsk(.reminder) || TaskStore.granted(.reminder)
-            evOpen.isHidden = !TaskStore.eventsOn || !TaskStore.canAsk(.event) || TaskStore.granted(.event)
-            fill(remList, TaskStore.granted(.reminder) ? store.store.calendars(for: .reminder).filter(\.allowsContentModifications) : [], selected: store.reminderCalendar(), key: "tasksReminderList")
-            fill(evList, TaskStore.granted(.event) ? store.store.calendars(for: .event).filter(\.allowsContentModifications) : [],
-                 selected: store.eventCalendar(), key: "tasksEventCalendar")
-            refreshCategories()
-        }
-        refresh()
-        // F26 빠른 실행 단축키
-        func quickTitle() -> String { QuickRun.key.map { HotKey.title(keyCode: $0.code, modifiers: $0.mods) } ?? "없음" }
-        let quickMark = NSTextField(labelWithString: ""); quickMark.font = .systemFont(ofSize: 11); quickMark.textColor = .systemRed
-        let quickKey = ClosureButton(quickTitle()) {}
-        func quickRefresh() {
-            quickKey.title = quickTitle()
-            quickMark.stringValue = QuickRun.status == .system ? "겹침(시스템)" : QuickRun.status == .taken ? "겹침(다른 앱)" : ""
-        }
-        quickKey.handler = { [weak self, weak quickKey] in
-            self?.stopKeyRecorder()
-            quickKey?.title = "키를 누르세요…"
-            HotKey.shared.remove(id: QuickRun.hotKeyID)
-            self?.keyRecorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                self?.stopKeyRecorder()
-                if e.keyCode == 51 && e.modifierFlags.intersection([.command, .control, .option]).isEmpty { QuickRun.key = nil }
-                else if e.keyCode != 53, !e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-                    QuickRun.key = (UInt32(e.keyCode), HotKey.carbonModifiers(e.modifierFlags))
-                }
-                QuickRun.register(); quickRefresh()
-                return nil
-            }
-        }
-        let quickReset = ClosureButton("기본") { UserDefaults.standard.removeObject(forKey: "quickRunKey"); QuickRun.register(); quickRefresh() }
-        quickRefresh()
-        return SettingsTabs.grid([(nil, [
-            [label("할 일"), SettingsTabs.toggle(TaskStore.remindersOn) { on in store.setEnabled(.reminder, on) { refresh() } }, note("Tasky의 할 일은 Mac에 들어 있는 '미리 알림' 앱에 저장돼요. 그래서 iPhone 미리 알림에도 똑같이 보여요. 켜면 '미리 알림' 권한을 물어요.")],
-            [NSView(), NSStackView(views: [remStatus, remOpen])],
-            [label("할 일 저장할 목록"), remList],
-            [NSView(), note("'미리 알림' 앱에는 '미리 알림'·'업무'처럼 목록이 여러 개 있을 수 있어요. 투데이뷰나 빠른 실행에서 새 할 일을 적으면 여기서 고른 목록에 들어가요. 할 일을 보여 줄 때는 모든 목록을 함께 보여 줘요.")],
-        ]), ("작업 보드 카테고리", [
-            [NSView(), note("켠 목록이 작업 보드의 열이 돼요. 켠 순서대로 왼쪽부터 놓이고, 꺼도 목록과 할 일은 지워지지 않아요.")],
-            [NSView(), catBox],
-            [NSView(), NSStackView(views: [catName, catAdd])],
-            [NSView(), note("없는 이름이면 '미리 알림' 앱에 새 목록을 만들어요. iPhone에도 같이 생겨요.")],
-            [NSView(), catProblem],
-        ]), (nil, [
-            [label("일정"), SettingsTabs.toggle(TaskStore.eventsOn) { on in store.setEnabled(.event, on) { refresh() } }, note("일정은 Mac의 '캘린더' 앱(iCloud·Google 계정 포함)에서 읽고 저장해요. 켜면 '캘린더' 권한을 물어요.")],
-            [NSView(), NSStackView(views: [evStatus, evOpen])],
-            [label("일정 저장할 캘린더"), evList],
-            [NSView(), note("'캘린더' 앱에는 '집'·'직장'·Google 계정처럼 캘린더가 여러 개 있어요. 시간이 있는 입력(예: 내일 3시 치과)은 일정으로 저장되는데, 그때 들어갈 캘린더를 고르는 곳이에요. 볼 때는 모든 캘린더를 함께 보여 줘요.")],
-            [label("할 일 알려 주기"), choice(nudges.map { $0 == 0 ? "끄기" : "\($0)분마다" }, selected: nudges.firstIndex(of: TaskStore.nudgeMinutes) ?? 3) { TaskStore.nudgeMinutes = nudges[$0] }],
-            [NSView(), note("일정은 1시간 전에 알리고(다시 알려 줄 시간은 알림에서 고름), '알겠어요(알림 끄기)'를 누르지 않았으면 시작할 때 한 번 더 알려 줘요. 남은 할 일은 정한 간격마다 곰 옆에 알려 줘요. macOS 집중 모드가 켜져 있으면 띄우지 않아요.")],
-            [label("알릴 때 소리"), SettingsTabs.toggle(TaskStore.soundOn) { TaskStore.soundOn = $0 }],
-            [NSView(), note("시간이 된 항목은 macOS 알림으로도 와요. Tasky가 켜져 있으면 곰도 알려 줘요.")],
-            [label("빠른 실행 단축키"), NSStackView(views: [quickKey, quickReset, quickMark])],
-            [NSView(), note("어느 앱에서든 이 키를 누르면 화면 가운데에 명령 바가 떠요. 할 일·일정 적기, 기능 실행(캡처·창 정리 등), 할 일·클립보드 찾기를 한 줄로 해요.")],
-            [NSView(), note("할 일 적기·기능 실행·찾기를 한 줄로 해요. ⌘P는 거의 모든 앱의 '프린트'라 ⌘⇧P를 기본으로 했어요.")],
-        ])])
-    }
+    /// 곰 크기 단계(1~3)
+    var size: Int { get { sizeStep } set { sizeStep = newValue } }
 
     /// F24: 시간이 된 할 일·일정
     func taskDue(_ item: TaskNotice) {
@@ -1528,96 +846,6 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         petView.play(Sprite.perk)
         if TaskStore.soundOn { NSSound(named: "Glass")?.play() }
         TaskAlertPanel.show(item, nextTo: bar?.frame ?? pet.frame, in: bar?.visible ?? screen.visibleFrame)
-    }
-
-    /// 설정 '클립보드' 탭
-    private func clipboardSettings() -> NSView {
-        func check(_ on: Bool, _ toggle: @escaping (Bool) -> Void) -> NSView { SettingsTabs.toggle(on, toggle) }
-        func note(_ t: String) -> NSTextField {
-            let f = NSTextField(wrappingLabelWithString: t)
-            f.font = .systemFont(ofSize: 11)
-            f.textColor = .secondaryLabelColor
-            f.preferredMaxLayoutWidth = 320
-            return f
-        }
-        let status = note("")
-        func refresh() {
-            status.stringValue = !ClipWatcher.enabled ? "꺼져 있어요"
-                : HotKey.shared.registered ? "\(HotKey.title())로 기록 창을 열어요. 크롬 개발자 도구·Finder의 같은 단축키는 가려져요."
-                : "\(HotKey.title())는 다른 앱이 쓰고 있어요. 다른 키를 골라 주세요."
-        }
-        refresh()
-        let record = ClosureButton(HotKey.title()) {}
-        record.handler = { [weak self, weak record] in
-            self?.stopKeyRecorder()   // 두 번 눌러도 듣는 것은 하나
-            record?.title = "키를 누르세요…"
-            HotKey.shared.unregister()
-            SnapController.shared.stop()
-            self?.keyRecorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                self?.stopKeyRecorder()
-                let mods = HotKey.carbonModifiers(e.modifierFlags)
-                // Esc는 취소. ⌘·⌃·⌥ 중 하나는 있어야 한다(⇧만이면 대문자 입력을 빼앗음)
-                if e.keyCode != 53, !e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-                    HotKey.keyCode = UInt32(e.keyCode)
-                    HotKey.modifiers = mods
-                    HotKey.shared.register()
-                }
-                record?.title = HotKey.title()
-                refresh()
-                return nil
-            }
-        }
-        let limit = NSPopUpButton()
-        let counts = [10, 20, 50, 100, 200]
-        limit.addItems(withTitles: counts.map { "\($0)개" })
-        limit.selectItem(at: counts.firstIndex(of: ClipStore.limit) ?? 2)
-        let limitHandler = ClosureButton("") {}
-        limitHandler.handler = { [weak limit] in if let i = limit?.indexOfSelectedItem { ClipStore.limit = counts[i] } }
-        limit.target = limitHandler
-        limit.action = #selector(ClosureButton.performClick(_:))
-        settingsKeepAlive.append(limitHandler)
-        let clear = ClosureButton("고정 빼고 지우기") { ClipStore.shared.update { $0.items.removeAll { !$0.pinned } } }
-        let clearAll = ClosureButton("모두 지우기") { ClipStore.shared.update { $0.items.removeAll() } }
-        let clearRow = NSStackView(views: [clear, clearAll])
-        func label(_ t: String) -> NSTextField { NSTextField(labelWithString: t) }
-        return SettingsTabs.grid([(nil, [
-            [label("복사한 것 기록하기"), check(ClipWatcher.enabled) { on in
-                ClipWatcher.enabled = on
-                if on { HotKey.shared.register() } else { HotKey.shared.unregister() }
-                refresh()
-            }],
-            [label("기록 열기 단축키"), record],
-            [NSView(), status],
-            [label("최대 기록 수"), limit, note("고정한 것은 세지 않아요")],
-            [label("복사하면 펫이 받아 들기"), check(UserDefaults.standard.bool(forKey: "clipReact")) {
-                UserDefaults.standard.set($0, forKey: "clipReact") }],
-            [label("기록 지우기"), clearRow],
-            [NSView(), note("비밀번호 관리자가 숨김 표시한 복사는 기록하지 않아요. 기록은 이 Mac에만 저장돼요.")],
-        ])])
-    }
-
-    private var keyRecorder: Any?
-    private func stopKeyRecorder() {
-        if let m = keyRecorder {
-            NSEvent.removeMonitor(m)
-            // 녹화 동안 멈춘 단축키를 다시 건다(등록된 키는 녹화 칸까지 오지 않음)
-            HotKey.shared.register()
-            SnapController.shared.start()
-            Capture.shared.start()
-        }
-        keyRecorder = nil
-    }
-
-    private func closeSettings() {
-        stopKeyRecorder()
-        SnapController.shared.onChange = {}
-        Capture.shared.onChange = {}
-        if let m = settingsMonitor { NSEvent.removeMonitor(m); settingsMonitor = nil }
-        settingsPanel?.orderOut(nil)
-        settingsPanel = nil
-        settingsKeepAlive.compactMap { $0 as? KeyTestField }.forEach { $0.stop() }
-        settingsKeepAlive.compactMap { $0 as? DebugTab }.forEach { $0.stop() }
-        settingsKeepAlive = []
     }
 
     private func openDrawer(pinned: Bool) {
@@ -1736,14 +964,11 @@ final class PetController: NSObject, PetViewDelegate, NSWindowDelegate {
         bubble?.orderOut(nil)
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 12, weight: .medium)
-        label.textColor = .white
+        label.textColor = Style.ink
         label.lineBreakMode = .byTruncatingMiddle
         let size = CGSize(width: min(label.intrinsicContentSize.width + 20, 420), height: 26)
         let panel = FloatingPanel(size: size)
-        let box = NSView(frame: CGRect(origin: .zero, size: size))
-        box.wantsLayer = true
-        box.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.85).cgColor
-        box.layer?.cornerRadius = 8
+        let box = SolidView(frame: CGRect(origin: .zero, size: size), cornerRadius: 9)
         label.frame = CGRect(x: 10, y: 5, width: size.width - 20, height: 16)
         box.addSubview(label)
         panel.contentView = box
@@ -1834,16 +1059,34 @@ final class App: NSObject {
         ClipWatcher.shared.apply()
         HotKey.shared.onPress = { ClipWindow.shared.toggle() }
         HotKey.shared.register()
-        // F26 빠른 실행(⌘⇧P)
+        // 기능 찾기(⌘⇧P)와 기능 목록
         QuickRun.onPress = { QuickRunWindow.shared.toggle() }
-        QuickRunWindow.shared.runCommand = { [weak self] id in
-            switch id {
-            case "settings": (self?.pets.first { $0.isVisible } ?? self?.pets.first)?.openSettingsFromMenu()   // 메뉴 막대만이면 펫이 숨어 있다
-            case "awake": Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
-            default: break
-            }
-        }
         QuickRun.register()
+        Actions.perform = { [weak self] in self?.perform($0, from: $1) }
+        Actions.place = { [weak self] in
+            if let p = self?.pets.first(where: \.isVisible) { return p.place }
+            let v = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            let bar = App.menuBarAnchor() ?? (CGRect(x: v.maxX - 40, y: v.maxY, width: 24, height: 24), v)
+            return (.menuBar, bar.frame, bar.visible)
+        }
+        // 자리 비움 표시: 켜 둔 동안의 알림은 모아 두었다가 끝나면 한 창에
+        AwaySign.shared.onStart = { [weak self] in self?.awayStart("sign") }
+        AwaySign.shared.onEnd = { [weak self] in
+            guard let self else { return }
+            self.awayEnd("sign")
+            let later = self.signLater.filter { l in LaterStore.shared.items.contains { $0.id == l.id } }
+            self.signLater = []
+            AwaySign.back(TaskAlerts.shared.takeHeld(), later)
+        }
+        // 알림 예약: 지난 것부터 모아 보이고, 그 뒤로 지켜본다. 집중 중에도 알린다(직접 정한 시각이라)
+        LaterStore.shared.onDue = { [weak self] list in
+            if AwaySign.shared.isOn { self?.signLater += list; return }
+            self?.pets.filter(\.isVisible).forEach { $0.greet() }
+            LaterCard.due(list)
+        }
+        NotificationCenter.default.addObserver(forName: LaterStore.changed, object: nil, queue: .main) { _ in MainWindow.shared.reload() }
+        SleepTimer.shared.onChange = { [weak self] in self?.pets.forEach { $0.refreshPill() } }
+        Ticker.once("지난 알림 예약 보기", 1.5) { _ in LaterStore.shared.check(); LaterStore.shared.watch() }
         for s in AppShortcut.allCases { AppShortcut.actions[s] = { [weak self] in self?.runShortcut(s) } }
         // F34 12단계 집중: 켜는 동안 캐릭터 알림 동작은 미룬다(싱잉볼 쉼과 같은 방식). 울릴 때마다 모아 둔 것을 보낸다
         FocusSession.shared.onEvent = { [weak self] event in
@@ -1881,10 +1124,10 @@ final class App: NSObject {
         // F8: 자리 비움 감지. 화면 잠금은 비공식 알림(앞으로 바뀌면 잠금 후 브리핑만 빠짐), 잠자기는 공식 알림.
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.awayStart("lock") }
-        dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.awayEnd("lock") }
+        dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.awayEnd("lock"); self?.cameBack() }
         let wnc = NSWorkspace.shared.notificationCenter
-        wnc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.awayStart("sleep") }
-        wnc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.awayEnd("sleep"); FocusSession.shared.resync() }
+        wnc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in SleepTimer.shared.stop(); self?.awayStart("sleep") }
+        wnc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.awayEnd("sleep"); FocusSession.shared.resync(); LaterStore.shared.check(); self?.cameBack() }
     }
 
     /// F26 보이는 방식(곰과 알약 / 메뉴 막대만)이 바뀜
@@ -1941,9 +1184,40 @@ final class App: NSObject {
         pets.filter { $0 !== p && $0.hasSpot }.forEach { $0.becomeFree() }
     }
 
+    /// 기능 하나를 연다(메뉴 · 메뉴 막대 · 기능 찾기 · 곰 누르기). 곰이 들어가 있으면 메뉴 막대 아이콘 아래에
+    private func perform(_ id: String, from: PetController?) {
+        let pet = from ?? pets.first { $0.isVisible }
+        if let s = AppShortcut(rawValue: id) { pet.map { $0.runShortcut(s, fromMenu: true) } ?? runShortcut(s, fromMenu: true); return }
+        if id.hasPrefix("capture."), let m = CaptureMode(rawValue: String(id.dropFirst(8))) { Capture.shared.take(m); return }
+        if id.hasPrefix("snap."), let a = SnapAction(rawValue: String(id.dropFirst(5))) { SnapController.shared.perform(a); return }
+        switch id {
+        case "quickrun": QuickRunWindow.shared.open()
+        case "clip": ClipWindow.shared.open()
+        case "captures":
+            if let pet { pet.openCaptureStrip() } else { let p = Actions.place(); CaptureStrip.shared.toggle(near: p.body, in: p.visible) }
+        case "drawer": pet?.openFolderDrawer() ?? DoneToast.show(text: "곰을 꺼내면 폴더 서랍을 열 수 있어요", symbol: "folder")
+        case "away": AwaySign.shared.pick()
+        case "memo": ResumeNote.write()
+        case "sleep": SleepTimer.pick()
+        case "keep": Awake.shared.isOn ? Awake.shared.stop() : Awake.shared.start(minutes: Awake.minutes)
+        case "pet": pet?.petMenuTapped()
+        case "settings": SettingsWindow.shared.open(pet: pet ?? pets.first)
+        default: break
+        }
+    }
+
     // MARK: 자리 비움 (F8)
 
     private var away = AwayState()
+
+    /// 자리 비움 표시 중에 시간이 된 알림 예약
+    private var signLater: [LaterItem] = []
+
+    /// 화면 잠금·잠자기에서 돌아옴: 하던 일 메모를 보인다(자리 비움 표시가 떠 있으면 끌 때)
+    private func cameBack() {
+        guard !AwaySign.shared.isOn, !Card.isOpen(.back) else { return }
+        ResumeNote.back()
+    }
 
     private func awayStart(_ source: String) {
         if away.start(source) { pets.forEach { $0.leaveBriefing() } }
@@ -2018,15 +1292,15 @@ final class App: NSObject {
             featureItems[s] = item
         }
         menu.addItem(.separator())
-        let petOut = ClosureMenuItem("캐릭터 꺼내기") { [weak self] in self?.takeOutPet() }
+        let petOut = ClosureMenuItem("곰 꺼내기") { [weak self] in self?.takeOutPet() }
         petOut.image = NSImage(systemSymbolName: "pawprint", accessibilityDescription: nil)
         menu.addItem(petOut)
         petOutItem = petOut
-        let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in SettingsTabs.openNext("pet"); self?.pets.first?.openSettingsFromMenu() }
+        let change = ClosureMenuItem("캐릭터 바꾸기…") { [weak self] in SettingsWindow.shared.open("pet", pet: self?.pets.first) }
         change.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: nil)
         if !DockOnly.on { menu.addItem(change) }
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem("빠른 실행") { DispatchQueue.main.async { QuickRunWindow.shared.open() } })
+        menu.addItem(ClosureMenuItem("기능 찾기") { DispatchQueue.main.async { QuickRunWindow.shared.open() } })
         quickRunItem = menu.items.last
         let away = ClosureMenuItem("그 사이 소식") { [weak self] in DispatchQueue.main.async { self?.pets.first { $0.isVisible }?.openBriefing() } }
         menu.addItem(away)
@@ -2034,16 +1308,21 @@ final class App: NSObject {
         menu.addItem(ClosureMenuItem("빼꼼") { [weak self] in DispatchQueue.main.async { self?.pets.first { $0.isVisible }?.togglePeek() } })
         peekItem = menu.items.last
         menu.addItem(.separator())
-        // F23 잠 안 자기: 고르면 그 시간으로 바로 켜진다
-        let awake = NSMenuItem(title: "잠 안 자기", action: nil, keyEquivalent: "")
+        // Mac 잠자기: 고르면 바로 켜진다. 표시(state)는 tag로 찾는다
+        let awake = NSMenuItem(title: "Mac 잠자기", action: nil, keyEquivalent: "")
         let sub = NSMenu()
-        for c in Awake.choices { sub.addItem(ClosureMenuItem(c.title) { Awake.shared.start(minutes: c.minutes) }) }
+        func title(_ t: String) { let i = NSMenuItem(title: t, action: nil, keyEquivalent: ""); i.isEnabled = false; sub.addItem(i) }
+        func item(_ t: String, _ tag: Int, _ run: @escaping () -> Void) { let i = ClosureMenuItem(t, run); i.tag = tag; sub.addItem(i) }
+        title("시간 뒤 잠자기")
+        for m in [15, 30, 60] { item(PillInfo.lead(m), 5000 + m) { SleepTimer.shared.start(minutes: m) } }
         sub.addItem(.separator())
-        sub.addItem(ClosureMenuItem("끄기") { Awake.shared.stop() })
-        // F30 뚜껑 닫아도 깨어 있기
+        title("계속 켜 두기")
+        for c in Awake.choices { item(c.title, 1000 + c.minutes) { Awake.shared.start(minutes: c.minutes) } }
         sub.addItem(.separator())
-        sub.addItem(ClosureMenuItem(Awake.lidTitle) { Awake.setLidAwake(!Awake.lidAwake) })
-        let battery = NSMenuItem(title: "배터리 보호", action: nil, keyEquivalent: "")
+        item("끄기", 0) { SleepTimer.off() }
+        sub.addItem(.separator())
+        item(Awake.lidTitle, 1) { Awake.setLidAwake(!Awake.lidAwake) }
+        let battery = NSMenuItem(title: "배터리가 적으면 풀기", action: nil, keyEquivalent: "")
         let batSub = NSMenu()
         for v in Awake.batteryChoices { batSub.addItem(ClosureMenuItem("\(v)%") { Awake.lidBattery = v; Awake.shared.syncLid(); Awake.shared.onChange?() }) }
         battery.submenu = batSub
@@ -2060,7 +1339,7 @@ final class App: NSObject {
         captureItem = capture
         menu.addItem(.separator())
         // 바탕화면에서 펫을 숨겨 두고 메뉴 막대로만 쓸 수 있다(다시 켜도 기억)
-        let shown = ClosureMenuItem("펫 보이기") {}
+        let shown = ClosureMenuItem("곰 보이기") {}
         shown.state = App.petsHidden ? .off : .on
         shown.handler = { [weak self, weak shown] in
             App.petsHidden.toggle()
@@ -2068,17 +1347,16 @@ final class App: NSObject {
         }
         NotificationCenter.default.addObserver(forName: App.viewModeChanged, object: nil, queue: .main) { [weak self, weak shown] _ in
             shown?.state = App.petsHidden ? .off : .on
-            TodayCard.shared.close()
             self?.pets.forEach { $0.setVisible(!App.petsHidden, animated: true) }
             self?.refreshStatusTitle()
         }
         if !DockOnly.on { menu.addItem(shown); menu.addItem(.separator()) }   // Dock 전용이면 '꺼내기·들여보내기'가 같은 일
-        let settings = ClosureMenuItem("설정…") { [weak self] in self?.pets.first?.openSettingsFromMenu() }
+        let settings = ClosureMenuItem("설정…") { [weak self] in SettingsWindow.shared.open(pet: self?.pets.first) }
         settings.keyEquivalent = ","
         menu.addItem(settings)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Tasky 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        // 왼쪽 클릭은 메뉴, 오른쪽(⌃)클릭은 메뉴 없이 잠 안 자기 켜기/끄기
+        // 왼쪽 클릭은 메뉴, 오른쪽(⌃)클릭은 메뉴 없이 계속 켜 두기 켜기/끄기
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -2101,7 +1379,8 @@ final class App: NSObject {
     func refreshStatusTitle() {
         guard let b = statusItem?.button else { return }
         guard App.petsHidden else { b.title = ""; b.imagePosition = .imageOnly; return }
-        let g = Glance.make(items: TaskStore.anyOn ? TaskStore.shared.items : [], tasksOn: TaskStore.anyOn, now: Date())
+        let t0 = TaskStore.anyOn ? TaskStore.shared.today : TodayTasks()
+        let g = Glance.make(items: t0.timed, count: t0.count, tasksOn: TaskStore.anyOn, now: Date())
         let font = NSFont.menuBarFont(ofSize: 0)
         let t = NSMutableAttributedString(string: g.menuTitle.isEmpty ? "" : " " + g.menuTitle, attributes: [.font: font])
         b.attributedTitle = t
@@ -2120,31 +1399,27 @@ final class App: NSObject {
     /// F26 메뉴 막대만: 메뉴 맨 위 '오늘 보기'에서 연다(상태 칸 아래)
     /// 단축키·메뉴 막대 기능: 펫이 보이면 그 펫에서, 메뉴 막대만 쓰면 상태 칸 아래·화면 가운데에서
     private func runShortcut(_ s: AppShortcut, fromMenu: Bool = false) {
-        FocusPicker.shared.close()   // 투데이뷰·보드는 키 창이 되지 않아 저절로 안 닫힌다
         if let pet = pets.first(where: { $0.isVisible }) { return pet.runShortcut(s, fromMenu: fromMenu) }
         switch s {
-        case .today, .write:
-            FirstUse.mark(s)
-            if TodayCard.shared.isOpen, s == .today { TodayCard.shared.close(); return }
-            if !TodayCard.shared.isOpen { openTodayFromMenuBar() }
-            if s == .write { TodayCard.shared.focusInput() }
-        case .board:
-            FirstUse.mark(s)
-            TaskBoard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.pets.first?.openSettingsFromMenu() }
-            TaskBoard.shared.isOpen ? TaskBoard.shared.close() : TaskBoard.shared.open(on: NSScreen.main ?? NSScreen.screens[0])
+        case .today: openMain(.today)
+        case .write: openMain(.today, typing: true)
+        case .board: openMain(.all)
         case .focus:
             FirstUse.mark(s)
             if FocusSession.shared.isOn { FocusSession.shared.stop() }
             else if !fromMenu, let m = FocusSession.chosen { FocusSession.shared.start(minutes: m) }
-            else if let bar = App.menuBarAnchor() { TodayCard.shared.close(); FocusPicker.shared.open(at: MenuPlace.frame(spot: .menuBar, body: bar.frame, size: FocusPicker.size, in: bar.visible)) }
+            else { openMain(.focus) }
         }
     }
 
-    private func openTodayFromMenuBar() {
-        guard let bar = App.menuBarAnchor() else { return }
-        TodayCard.shared.onOpenSettings = { [weak self] in SettingsTabs.openNext("tasks"); self?.pets.first?.openSettingsFromMenu() }
-        TodayCard.shared.mascot = nil
-        TodayCard.shared.open(near: { App.menuBarAnchor()?.frame ?? bar.frame }, in: bar.visible, below: true, parent: nil)
+    /// 곰을 들여보냈을 때: 메뉴 막대 아이콘 아래에
+    private func openMain(_ tab: MainWindow.Tab, typing: Bool = false) {
+        FirstUse.mark(tab == .all ? .board : tab == .focus ? .focus : typing ? .write : .today)
+        MainWindow.shared.show(tab, typing: typing, host: .init(place: {
+            let v = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            let bar = App.menuBarAnchor() ?? (CGRect(x: v.maxX - 40, y: v.maxY, width: 24, height: 24), v)
+            return (.menuBar, bar.frame, bar.visible)
+        }, mascot: nil, openSettings: { [weak self] in SettingsWindow.shared.open("tasks", pet: self?.pets.first) }))
     }
 
     private func showStatusMenu() {
@@ -2168,16 +1443,16 @@ final class App: NSObject {
 
     /// '오늘 보기 — 할 일 3 · 2:00 치과', 빠른 실행 옆에 지금 단축키. 오늘 카드는 메뉴 막대만일 때만(펫이면 곰을 누르면 된다)
     private func refreshTopMenu() {
-        statusHeader.update(head: pets.first?.headImage, items: TaskStore.anyOn ? TaskStore.shared.items : [])
+        statusHeader.update(head: pets.first?.headImage, today: TaskStore.anyOn ? TaskStore.shared.today : TodayTasks())
         for (s, item) in featureItems {
             let on = AppShortcut.actions[s] != nil
-            item.title = (s == .focus && FocusSession.shared.isOn ? "집중 그만" : s.title) + (on ? "" : "  (준비 중)")
+            item.title = (s == .focus && FocusSession.shared.isOn ? "집중 그만두기" : s.title) + (on ? "" : "  (준비 중)")
             item.action = on ? #selector(ClosureMenuItem.run) : nil
             if #available(macOS 14.4, *) { item.subtitle = FirstUse.isNew(s) ? s.hint : nil }   // 처음 쓸 때만 한 줄 설명
             // 시스템과 겹친 단축키는 옆에 표시하지 않는다(눌러도 Tasky로 오지 않음)
             item.keyEquivalent = AppShortcut.status[s] == .ok ? s.menuKey : ""
         }
-        quickRunItem?.title = QuickRun.keyTitle.isEmpty ? "빠른 실행" : "빠른 실행  " + QuickRun.keyTitle
+        quickRunItem?.title = QuickRun.keyTitle.isEmpty ? "기능 찾기" : "기능 찾기  " + QuickRun.keyTitle
         let pet = pets.first { $0.isVisible }
         let away = pet?.briefing.items.count ?? 0
         briefingItem?.title = "그 사이 소식 \(away)건"
@@ -2188,17 +1463,16 @@ final class App: NSObject {
     }
 
     private func refreshAwakeMenu() {
-        let a = Awake.shared
-        awakeItem?.title = a.end.map { "잠 안 자기 (\(Awake.left($0.timeIntervalSinceNow)))" } ?? (a.isOn ? "잠 안 자기 (켜짐)" : "잠 안 자기")
+        let a = Awake.shared, t = SleepTimer.shared
+        awakeItem?.title = t.isOn ? SleepTimer.pill().text : a.end.map { "Mac 계속 켜 두는 중 (\(Awake.left($0.timeIntervalSinceNow)))" } ?? (a.isOn ? "Mac 계속 켜 두는 중" : "Mac 잠자기")
         for item in awakeItem?.submenu?.items ?? [] {
-            let m = Awake.choices.first { $0.title == item.title }?.minutes
-            if item.title == Awake.lidTitle { item.state = Awake.lidAwake ? .on : .off; continue }
-            item.state = a.isOn && m == Awake.minutes ? .on : .off
+            item.state = (item.tag == 1 && Awake.lidAwake) || (a.isOn && item.tag == 1000 + Awake.minutes) || (t.isOn && item.tag == 5000 + t.minutes) ? .on : .off
         }
         for item in awakeItem?.submenu?.items.last?.submenu?.items ?? [] { item.state = item.title == "\(Awake.lidBattery)%" ? .on : .off }
     }
 
     private func awakeChanged() {
+        SettingsWindow.shared.refresh()
         pets.forEach { $0.setAwake(Awake.shared.isOn) }   // F34: 곰 얼굴도 각성
         steamTimer?.invalidate(); steamTimer = nil
         guard Awake.shared.isOn else { statusItem.button?.image = bearIcon; return }
@@ -2284,7 +1558,7 @@ final class KeyRepeatDemo: NSView {
             let t = Date().timeIntervalSince(start).truncatingRemainder(dividingBy: 2.4)
             let down = t < 1.6
             let n = !down ? 0 : t < initial ? 1 : 1 + Int((t - initial) / rate) + 1
-            self.key.layer?.backgroundColor = (down ? NSColor.controlAccentColor.withAlphaComponent(0.35) : NSColor.clear).cgColor
+            self.key.layer?.backgroundColor = (down ? Style.on.withAlphaComponent(0.35) : NSColor.clear).cgColor
             self.text.stringValue = down ? String(repeating: "ㅋ", count: min(n, 40)) : ""
         }
     }

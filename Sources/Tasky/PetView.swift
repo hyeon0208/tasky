@@ -41,6 +41,9 @@ protocol PetViewDelegate: AnyObject {
     func petHover(_ inside: Bool)
     func petFilesEntered(_ urls: [URL])
     func petFilesDroppedOnBody()
+    /// 링크나 글을 끌고 얼굴에 닿음 / 떠남 / 놓음(알림 예약)
+    func petTextNear(_ near: Bool)
+    func petTextDropped(_ item: LaterItem)
     func petRubbed()
 }
 
@@ -146,7 +149,7 @@ final class PetView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, .URL, .string])
         bodyLayer.anchorPoint = CGPoint(x: 0.5, y: 0)   // 창 아래(발바닥)를 축으로 눌리고 뛴다
         faceLayer.contentsGravity = .resizeAspect
         faceLayer.magnificationFilter = .nearest   // F34: 픽셀 그림을 흐리지 않게
@@ -184,18 +187,25 @@ final class PetView: NSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        guard !urls.isEmpty else { return [] }
+        draggedText = urls.isEmpty ? LaterItem.dropped(sender.draggingPasteboard) : nil
+        guard !urls.isEmpty || draggedText != nil else { return [] }
         dragged = urls
         return draggingUpdated(sender)
     }
     /// 얼굴에 닿았을 때 한 번만 알린다(창의 빈 곳을 지나가면 아무 일도 없음)
     private var dragged: [URL] = []
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard hitRect.contains(convert(sender.draggingLocation, from: nil)) else { return [] }
+        guard hitRect.contains(convert(sender.draggingLocation, from: nil)) else { textNear = false; return [] }
+        if draggedText != nil { textNear = true }
         if !dragged.isEmpty { let urls = dragged; dragged = []; delegate?.petFilesEntered(urls) }
         return .copy
     }
+    private var draggedText: LaterItem?
+    private var textNear = false { didSet { if textNear != oldValue { delegate?.petTextNear(textNear) } } }
+    override func draggingExited(_ sender: NSDraggingInfo?) { textNear = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { textNear = false }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let i = draggedText { draggedText = nil; delegate?.petTextDropped(i); return true }
         delegate?.petFilesDroppedOnBody()
         return true
     }
@@ -634,10 +644,7 @@ extension PetView {
             kf("transform.scale.x", [1, 1.15, 0.97, 1], 0.4)
         case .pendulum: kf("transform.rotation.z", [-0.12, 0.12], 0.6, forever: true, reverse: true)
         case .shake: kf("transform.translation.x", [0, -4, 4, -4, 4, -3, 3, 0], 0.5)
-        case .chew: kf("transform.scale.y", [1, 0.93, 1], 0.28, forever: true)
-        case .stretch: kf("transform.scale.y", [1, 1.1], 0.5, forever: true, reverse: true)
         case .wave: kf("transform.rotation.z", [0, 0.1, -0.1, 0.1, -0.1, 0], 1.5)
-        case .walk: kf("transform.translation.y", [0, 3, 0], 0.3, forever: true)
         }
     }
 }

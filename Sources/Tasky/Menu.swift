@@ -19,13 +19,13 @@ enum MenuPlace {
     }
 }
 
-/// F34 곰 왼쪽 클릭 동작(설정 '일반', 모든 펫 공통). id = 세로 메뉴 칸 id, "menu" = 세로 메뉴 열기
+/// F34 곰 왼쪽 클릭 동작(설정 '일반', 모든 펫 공통). id는 저장값이라 바꾸지 않는다(할 일은 `Actions.clicks`), "menu" = 메뉴 열기
 enum ClickAction {
     static let key = "clickAction"
     static let menu = "menu"
     static let choices: [(id: String, title: String)] = [
-        ("today", "투데이뷰"), (menu, "메뉴 열기"), ("write", "할 일 적기"), ("quickrun", "빠른 실행"),
-        ("drawer", "폴더 서랍"), ("capture", "캡처"), ("awake", "잠 안 자기 켜기·끄기"), ("settings", "설정"),
+        ("today", "투데이뷰"), (menu, "메뉴 열기"), ("write", "할 일 적기"), ("quickrun", "기능 찾기"),
+        ("drawer", "폴더 서랍"), ("capture", "오늘 찍은 캡처"), ("awake", "계속 켜 두기 켜고 끄기"), ("settings", "설정"),
     ]
     static var current: String {
         get { UserDefaults.standard.string(forKey: key).flatMap { k in choices.contains { $0.id == k } ? k : nil } ?? "today" }
@@ -183,17 +183,18 @@ private final class MenuListView: NSView {
         for g in groups.indices {
             if g > 0 {   // 구분선
                 let y = rowRect(g - 1, groups[g - 1].count - 1).minY - MenuList.sepHeight / 2
-                ink.withAlphaComponent(0.15).setFill()
+                ink.withAlphaComponent(0.25).setFill()
                 CGRect(x: MenuList.pad + 8, y: y, width: bounds.width - (MenuList.pad + 8) * 2, height: 1).fill()
             }
             for r in groups[g].indices {
                 let item = groups[g][r], rect = rowRect(g, r)
                 let on = item.action != nil
-                if let h = hover, h == (g, r), on {
-                    ink.withAlphaComponent(0.12).setFill()
+                let picked = on && hover.map { $0 == (g, r) } == true
+                if picked {
+                    Style.accent.setFill()
                     NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
                 }
-                let color = ink.withAlphaComponent(on ? 0.95 : 0.35)
+                let color = picked ? Style.onAccent : on ? ink : ink.withAlphaComponent(0.35)
                 if let img = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
                     .withSymbolConfiguration(.init(pointSize: 13, weight: .medium).applying(.init(paletteColors: [color]))) {
                     let s = img.size
@@ -202,7 +203,7 @@ private final class MenuListView: NSView {
                 let title = NSAttributedString(string: item.title + (on ? "" : "  (준비 중)"), attributes: [.font: NSFont.systemFont(ofSize: 13.5), .foregroundColor: color])
                 let ts = title.size()
                 title.draw(at: CGPoint(x: rect.minX + 38, y: rect.midY - ts.height / 2))
-                let key = NSAttributedString(string: MenuList.keyLabel(n), attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: ink.withAlphaComponent(0.45)])
+                let key = NSAttributedString(string: MenuList.keyLabel(n), attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .foregroundColor: color])
                 let ks = key.size()
                 key.draw(at: CGPoint(x: rect.maxX - 12 - ks.width, y: rect.midY - ks.height / 2))
                 n += 1

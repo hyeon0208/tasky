@@ -1,92 +1,81 @@
 import AppKit
 
-// F34 7단계 알약 바(design 100~104): 접힘 = 지금 할 일 · 경과 · 작업 중 N · 다음 일정, 0.4초 머물면 펼침 = 작업 중 목록(⌘1~N) + 다음 일정 + 단축키.
-// 상태 틴트: 일정 임박(주황) · 완료 순간(초록) · 할 일 없음 · 집중(남은 시간, 12단계).
+// 알약: 접힘 = 맨 위 할 일 · 오늘 N개 남음 · 다음 일정, 0.4초 머물면 펼침 = 오늘 할 일 목록 + 다음 일정.
+// 바탕: 일정 임박이면 accent, 나머지는 유리.
 
 /// 알약에 보일 내용(순수 계산, 자체 검사 대상)
 struct PillInfo: Equatable {
-    enum Tint: Equatable { case none, soon, done, focus }
-    struct Row: Equatable { var since: String; var title: String; var category: String }
+    enum Tint: Equatable { case none, soon, done, focus, mac }
+    struct Row: Equatable { var title: String; var note: String }
     var tint: Tint = .none
-    /// 굵은 첫 글(지금 할 일 · "10분 뒤 회의" · "완료! …")
+    /// 굵은 첫 글(맨 위 할 일 · "10분 뒤 회의" · "끝냈어요!")
     var title = ""
-    /// 흐린 글(할 일 없음)
-    var dim = false
-    /// 뒤에 붙는 작은 글들("25분", "작업 중 5", "18:30")
-    var subs: [String] = []
-    /// 좌·우 짧은 알약의 개수(작업 중 N)
+    /// 이어지는 글("오늘 9개 남음 · 다음 일정 14:00")
+    var rest = ""
+    /// 좌·우 짧은 알약의 개수
     var count = 0
     // 펼침
     var header = ""
-    var next = ""
+    var next: Row?
     var rows: [Row] = []
+    var more = 0
+    /// 켜져 있는 Mac 잠자기·계속 켜 두기. 접힌 알약에 이 글이 나오거나 펼치면 [끄기]가 붙는다
+    var mac = ""
 
     /// 완료 표시를 보여 주는 시간
     static let doneSeconds: TimeInterval = 3
-    /// 일정 임박(주황): 시작 10분 전부터 2분 뒤까지
-    static let soonMinutes = 10
+    /// 일정 임박: 시작 10분 전부터 2분 뒤까지
+    static let soonMinutes = 10, rowLimit = 8
 
-    static func make(items: [TaskItem], since: [String: Date], category: (String?) -> String?, done: (title: String, at: Date)?,
-                     now: Date, calendar: Calendar = .current, focusEnd: Date? = nil) -> PillInfo {
+    static func make(today t: TodayTasks, done: (title: String, at: Date)?, now: Date, calendar: Calendar = .current, focusEnd: Date? = nil, mac: (text: String, urgent: Bool) = ("", false)) -> PillInfo {
         var p = PillInfo()
-        let working = items.filter { $0.working && !$0.isEvent }
-        p.count = working.count
+        p.mac = mac.text
         let f = DateFormatter(); f.calendar = calendar; f.timeZone = calendar.timeZone; f.dateFormat = "H:mm"
-        let todayEnd = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
-        let next = items.filter { $0.isEvent && $0.hasTime && ($0.date ?? .distantPast) >= now.addingTimeInterval(-120) && $0.date! < todayEnd }
-            .min { $0.date! < $1.date! }
-        let mins = next.map { Int(($0.date!.timeIntervalSince(now) / 60).rounded(.up)) }
-        if let n = next, let m = mins {
-            p.next = "\(f.string(from: n.date!)) \(n.title)" + (m > 0 ? " · \(lead(m)) 뒤" : " · 지금")
+        let todos = t.todos
+        p.count = todos.count
+        /// 마감 '18:00까지'·'11:00 지남', 지난 날짜 '어제부터'
+        func note(_ i: TaskItem) -> String {
+            if let s = TodayTasks.sinceText(i, now: now, calendar: calendar) { return s }
+            guard i.hasTime, let d = i.date else { return "" }
+            return f.string(from: d) + (d < now ? " 지남" : "까지")
         }
-        p.header = working.isEmpty ? "작업 중인 일 없음" : "작업 중 \(working.count)"
-        p.rows = working.prefix(TaskQueue.limit).map { Row(since: elapsed(since[$0.id], now: now, calendar: calendar), title: $0.title, category: category($0.listID) ?? "") }
+        func join(_ a: [String]) -> String { a.filter { !$0.isEmpty }.joined(separator: " · ") }
+        let next = t.next(now: now), nextTime = next.map { "다음 일정 " + f.string(from: $0.date!) } ?? ""
+        p.header = todos.isEmpty ? "오늘 할 일이 없어요" : "오늘 할 일 \(todos.count)개"
+        p.rows = todos.prefix(rowLimit).map { Row(title: $0.title, note: note($0)) }
+        p.more = max(0, todos.count - rowLimit)
+        p.next = next.map { Row(title: "다음 일정 · \($0.title)", note: f.string(from: $0.date!)) }
 
         if let d = done, now.timeIntervalSince(d.at) >= 0, now.timeIntervalSince(d.at) < doneSeconds {
-            p.tint = .done; p.title = "완료! \(d.title)"; p.subs = ["작업 중 \(working.count)"]
+            p.tint = .done; p.title = "끝냈어요!"; p.rest = join([d.title, todos.isEmpty ? "오늘 할 일 끝" : "오늘 \(todos.count)개 남음"])
             return p
         }
-        let focusLeft = focusEnd.flatMap { $0 > now ? "집중 \(Int(($0.timeIntervalSince(now) / 60).rounded(.up)))분" : nil }
-        if let n = next, let m = mins, m <= soonMinutes {
-            p.tint = .soon; p.title = m > 0 ? "\(lead(m)) 뒤 \(n.title)" : "지금 \(n.title)"; p.subs = (focusLeft.map { [$0] } ?? []) + [f.string(from: n.date!)]
+        if mac.urgent { p.tint = .mac; p.title = mac.text; return p }
+        let focusLeft = focusEnd.flatMap { $0 > now ? "집중 \(Int(($0.timeIntervalSince(now) / 60).rounded(.up)))분 남음" : nil }
+        if let n = next {
+            let m = Int((n.date!.timeIntervalSince(now) / 60).rounded(.up))
+            if m <= soonMinutes {
+                p.tint = .soon; p.title = m > 0 ? "\(lead(m)) 뒤 \(n.title)" : "지금 \(n.title)"; p.rest = join([focusLeft ?? "", f.string(from: n.date!)])
+                return p
+            }
+        }
+        if let left = focusLeft { p.tint = .focus; p.title = left; p.rest = todos.first?.title ?? ""; return p }
+        if !mac.text.isEmpty { p.tint = .mac; p.title = mac.text; return p }
+        guard let top = todos.first else {
+            p.title = "오늘 할 일이 없어요"; p.rest = nextTime.isEmpty ? "⌥⌘N으로 적기" : nextTime
             return p
         }
-        let nextTime = next.map { [f.string(from: $0.date!)] } ?? []
-        if let left = focusLeft {   // 집중 중: 남은 분을 맨 앞에
-            p.tint = .focus
-            p.title = working.first?.title ?? left
-            p.subs = (working.isEmpty ? [] : [left]) + ["작업 중 \(working.count)"] + nextTime
-            return p
-        }
-        if let w = working.first {
-            p.title = w.title
-            let e = elapsed(since[w.id], now: now, calendar: calendar)
-            p.subs = (e.isEmpty ? [] : [e]) + ["작업 중 \(working.count)"] + nextTime
-        } else {
-            p.title = "작업 중인 일이 없어요"; p.dim = true
-            p.subs = ["⌥⌘N 적기"] + nextTime
-        }
+        p.title = top.title
+        p.rest = join([t.list.isEmpty ? note(top) : "", "오늘 \(todos.count)개 남음", nextTime])
         return p
     }
 
     static func lead(_ m: Int) -> String { m >= 60 ? "\(m / 60)시간" + (m % 60 == 0 ? "" : " \(m % 60)분") : "\(m)분" }
-
-    /// 작업 중으로 꺼낸 뒤 지난 시간: 1시간 안 "25분", 오늘 "1:05", 어제 "어제~", 그 전 "3일째"
-    static func elapsed(_ start: Date?, now: Date, calendar: Calendar = .current) -> String {
-        guard let start, start <= now else { return "" }
-        let today = calendar.startOfDay(for: now)
-        if start < today {
-            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: start), to: today).day ?? 1
-            return days <= 1 ? "어제~" : "\(days + 1)일째"
-        }
-        let m = Int(now.timeIntervalSince(start) / 60)
-        return m < 60 ? "\(m)분" : String(format: "%d:%02d", m / 60, m % 60)
-    }
 }
 
 /// 0.4초 머물렀을 때만 펼친다(지나가기만 하면 안 펼침)
 enum PillHover {
-    /// 펼침 지연(설정 '캐릭터', design 53). 기본 0.4초
+    /// 펼쳐지는 속도(설정 '곰과 모양'). 기본 0.4초
     static let choices: [TimeInterval] = [0.2, 0.4, 0.8]
     static var dwell: TimeInterval {
         get { choices.first { $0 == UserDefaults.standard.double(forKey: "pillDwell") } ?? 0.4 }
@@ -98,14 +87,14 @@ enum PillHover {
     }
 }
 
-/// 정보 보기(설정 '캐릭터', design 53): Dock 자리 곰 머리 위 알약을 언제 띄울지. 위·좌·우 자리는 알약이 곧 캐릭터라 늘 보인다
+/// 곰 머리 위 정보(설정 '곰과 모양'): Dock 자리 곰 머리 위 알약을 언제 띄울지. 위·좌·우 자리는 알약이 곧 캐릭터라 늘 보인다
 enum InfoMode: String, CaseIterable {
     case always, hover, never
     var title: String {
         switch self {
-        case .always: return "항상"
-        case .hover: return "갖다대면"
-        case .never: return "안 봄"
+        case .always: return "항상 보기"
+        case .hover: return "커서를 올리면"
+        case .never: return "안 보기"
         }
     }
     static let changed = Notification.Name("TaskyInfoModeChanged")
@@ -116,106 +105,92 @@ enum InfoMode: String, CaseIterable {
     func shows(hovered: Bool, focus: Bool = false) -> Bool { self == .always || (self == .hover && (hovered || focus)) }
 }
 
-/// 알약 그리기(PetView가 부른다). 유리는 뒤 PetRoot가 깔고, 여기서는 틴트·글자만
+/// 알약 그리기(PetView가 부른다). 유리는 뒤에 깔려 있고, 여기서는 임박 바탕과 글자만
 enum PillDraw {
-    static let rowHeight: CGFloat = 30, headerHeight: CGFloat = 44, footerHeight: CGFloat = 28, expandedWidth: CGFloat = 320
+    static let rowHeight: CGFloat = 27, headerHeight: CGFloat = 38, expandedWidth: CGFloat = 300, maxWidth: CGFloat = 440
     static let iconSlot: CGFloat = 26
-    private static func title(_ dim: Bool) -> NSFont { .systemFont(ofSize: 13, weight: dim ? .medium : .semibold) }
-    private static let small = NSFont.systemFont(ofSize: 11, weight: .medium)
-    private static let tiny = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+    private static func font(_ size: CGFloat, _ bold: Bool = false) -> NSFont { .monospacedDigitSystemFont(ofSize: size, weight: bold ? .semibold : .regular) }
+    private static func width(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
+    private static let dot: CGFloat = 17
 
-    /// 접힌 알약 글 너비(아이콘 칸 제외). `short` = 좌·우 짧은 알약(지금 할 일 줄임 + 개수)
+    /// 접힌 알약 글 너비(아이콘 칸 제외). `short` = 좌·우 짧은 알약(맨 위 할 일 줄임 + 개수)
     static func contentWidth(_ p: PillInfo, short: Bool) -> CGFloat {
-        let t = (p.title as NSString).size(withAttributes: [.font: title(p.dim)]).width
-        if short { return min(t, 86) + (p.count > 0 ? 18 : 0) }
-        return min(t, 220) + p.subs.reduce(0) { $0 + 17 + ($1 as NSString).size(withAttributes: [.font: small]).width }
+        let t = width(p.title, font(13, true))
+        if short { return min(t, 86) + (p.count > 0 ? 20 : 0) }
+        return (p.tint == .focus ? dot : 0) + min(t, 220) + (p.rest.isEmpty ? 0 : 5 + width(p.rest, font(13))) + (p.tint == .mac ? 48 : 0)
     }
-
-    static func expandedHeight(_ p: PillInfo) -> CGFloat { headerHeight + CGFloat(max(1, p.rows.count)) * rowHeight + footerHeight }
-
-    static func tintColors(_ t: PillInfo.Tint, dark: Bool) -> [NSColor]? {
-        switch t {
-        case .none: nil
-        case .soon: [NSColor(red: 0.96, green: 0.62, blue: 0.04, alpha: dark ? 0.55 : 0.6), NSColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 0.05)]
-        case .done: [NSColor(red: 0.13, green: 0.77, blue: 0.37, alpha: dark ? 0.5 : 0.45), NSColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 0.05)]
-        case .focus: [NSColor(red: 0.39, green: 0.40, blue: 0.95, alpha: dark ? 0.5 : 0.4), NSColor(red: 0.39, green: 0.40, blue: 0.95, alpha: 0.05)]
-        }
+    static func expandedHeight(_ p: PillInfo) -> CGFloat {
+        headerHeight + CGFloat(p.rows.count + (p.more > 0 ? 1 : 0) + (p.rows.isEmpty ? 1 : 0)) * rowHeight + (p.next == nil ? 0 : 12 + rowHeight) + (p.mac.isEmpty ? 0 : rowHeight) + 12
+    }
+    /// [끄기] 자리(펼치면 맨 아래 줄, 접히면 오른쪽 끝). 좌·우 짧은 알약에는 없다
+    static func offRect(_ p: PillInfo, in b: CGRect, expanded: Bool, short: Bool) -> CGRect? {
+        guard !p.mac.isEmpty, expanded || !short && p.tint == .mac else { return nil }
+        return CGRect(x: b.maxX - (expanded ? 16 : 7) - 42, y: (expanded ? b.minY + 6 + rowHeight / 2 : b.midY) - 11, width: 42, height: 22)
     }
 
     /// `icon`: 캐릭터 머리 칸(그림은 PetView 층이 그림)
     static func draw(_ p: PillInfo, in b: CGRect, icon: CGRect, expanded: Bool, short: Bool, mirrored: Bool, dark: Bool) {
-        let ink = dark ? NSColor.white : NSColor(white: 0.08, alpha: 1)
-        let soft = ink.withAlphaComponent(0.62)
+        let soon = p.tint == .soon && !expanded
+        let ink: NSColor = soon ? Style.onAccent : Style.solid ? Style.ink : dark ? .white : NSColor(white: 0.1, alpha: 1)
         let para = NSMutableParagraphStyle(); para.lineBreakMode = .byTruncatingTail
-        func text(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, midY: CGFloat, maxW: CGFloat, right: Bool = false) -> CGFloat {
-            let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
+        @discardableResult
+        func text(_ s: String, _ f: NSFont, x: CGFloat, midY: CGFloat, maxW: CGFloat, right: Bool = false) -> CGFloat {
+            let a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: ink, .paragraphStyle: para])
             let sz = a.size(), w = min(ceil(sz.width), max(0, maxW))
             a.draw(in: CGRect(x: right ? x - w : x, y: midY - sz.height / 2, width: w, height: sz.height))
             return w
         }
-        // 틴트(왼쪽 → 오른쪽으로 옅어짐)
-        if let colors = tintColors(p.tint, dark: dark), !expanded {
+        if soon {
             let r = b.insetBy(dx: 1, dy: 1), radius = min(r.width, r.height) / 2
-            let shape = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
-            NSGradient(colors: mirrored ? colors.reversed() : colors)?.draw(in: shape, angle: 0)
+            Style.accent.setFill(); NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
+        }
+        if let r = offRect(p, in: b, expanded: expanded, short: short) {
+            ink.withAlphaComponent(0.16).setFill(); NSBezierPath(roundedRect: r, xRadius: 11, yRadius: 11).fill()
+            text("끄기", font(12, true), x: r.minX + 10, midY: r.midY, maxW: 30)
+            if expanded { text(p.mac, font(12), x: 16, midY: r.midY, maxW: b.width - 84) }
         }
         if expanded {
-            let top = b.maxY - headerHeight / 2
-            var x = icon.maxX + 10
-            x += text(p.header, .systemFont(ofSize: 14, weight: .bold), ink, x: x, midY: top, maxW: 120)
-            if !p.next.isEmpty { _ = text("◷ " + p.next, small, p.tint == .soon ? .systemOrange : soft, x: b.maxX - 14, midY: top, maxW: b.maxX - 14 - x - 12, right: true) }
-            var y = b.maxY - headerHeight - rowHeight / 2
-            if p.rows.isEmpty { _ = text("작업 보드에서 할 일을 시작해 보세요", small, soft, x: 16, midY: y, maxW: b.width - 32) }
-            for (k, row) in p.rows.enumerated() {
-                _ = text(row.since, tiny, soft, x: 14, midY: y, maxW: 40)
-                let box = CGRect(x: 58, y: y - 6, width: 12, height: 12)
-                let bp = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3); bp.lineWidth = 1.2
-                soft.setStroke(); bp.stroke()
-                let keyW = text("⌘\(k + 1)", tiny, soft, x: b.maxX - 14, midY: y, maxW: 30, right: true)
-                var tx = box.maxX + 10
-                let catW = row.category.isEmpty ? 0 : (row.category as NSString).size(withAttributes: [.font: tiny]).width + 12
-                tx += text(row.title, title(false), ink, x: tx, midY: y, maxW: b.maxX - 14 - keyW - 10 - catW - 6 - tx)
-                if catW > 0 {
-                    let chip = CGRect(x: tx + 6, y: y - 8, width: catW, height: 16)
-                    ink.withAlphaComponent(0.1).setFill(); NSBezierPath(roundedRect: chip, xRadius: 8, yRadius: 8).fill()
-                    _ = text(row.category, tiny, soft, x: chip.minX + 6, midY: y, maxW: catW - 12)
-                }
+            var y = b.maxY - headerHeight / 2 - 3
+            text(p.header, font(12), x: max(16, icon.width > 0 ? icon.maxX + 10 : 0), midY: y, maxW: b.width - 32)
+            y = b.maxY - headerHeight - rowHeight / 2
+            func row(_ r: PillInfo.Row, bold: Bool) {
+                let w = r.note.isEmpty ? 0 : text(r.note, font(12), x: b.maxX - 16, midY: y, maxW: 110, right: true) + 10
+                text(r.title, font(13, bold), x: 16, midY: y, maxW: b.width - 32 - w)
                 y -= rowHeight
             }
-            let fy = b.minY + footerHeight / 2
-            _ = text("투데이뷰 ⌥⌘T", tiny, soft, x: 14, midY: fy, maxW: 140)
-            _ = text("작업 보드 ⌥⌘B", tiny, soft, x: b.maxX - 14, midY: fy, maxW: 140, right: true)
+            for (k, r) in p.rows.enumerated() { row(r, bold: k == 0) }
+            if p.rows.isEmpty { text("⌥⌘N으로 할 일을 적어 보세요", font(12), x: 16, midY: y, maxW: b.width - 32); y -= rowHeight }
+            if p.more > 0 { text("\(p.more)개 더 있어요", font(12), x: 16, midY: y, maxW: b.width - 32); y -= rowHeight }
+            if let n = p.next {
+                ink.withAlphaComponent(0.25).setFill(); CGRect(x: 16, y: y + rowHeight / 2 - 6, width: b.width - 32, height: 1).fill()
+                y -= 12
+                row(n, bold: false)
+            }
             return
         }
         let mid = b.midY
-        let titleColor = p.dim ? soft : ink
-        if short {   // 좌·우: 캐릭터 + 지금 할 일 줄임 + 개수(캐릭터는 화면 끝 쪽)
-            let countText = p.count > 0 ? "\(p.count)" : ""
+        if short {   // 좌·우: 캐릭터 + 맨 위 할 일 줄임 + 개수(캐릭터는 화면 끝 쪽)
+            let n = p.count > 0 ? "\(p.count)" : ""
             if mirrored {
-                var x = icon.minX - 8
-                x -= text(p.title, title(p.dim), titleColor, x: x, midY: mid, maxW: 86, right: true)
-                if !countText.isEmpty { _ = text(countText, small, soft, x: x - 8, midY: mid, maxW: 20, right: true) }
+                let x = icon.minX - 8
+                let w = text(p.title, font(13, true), x: x, midY: mid, maxW: 86, right: true)
+                text(n, font(12), x: x - w - 8, midY: mid, maxW: 24, right: true)
             } else {
-                var x = icon.maxX + 8
-                x += text(p.title, title(p.dim), titleColor, x: x, midY: mid, maxW: 86)
-                if !countText.isEmpty { _ = text(countText, small, soft, x: x + 8, midY: mid, maxW: 20) }
+                let x = icon.maxX + 8
+                let w = text(p.title, font(13, true), x: x, midY: mid, maxW: 86)
+                text(n, font(12), x: x + w + 8, midY: mid, maxW: 24)
             }
             return
         }
-        var x = icon.maxX + 8
-        x += text(p.title, title(p.dim), titleColor, x: x, midY: mid, maxW: min(220, b.maxX - x - 12))
-        for s in p.subs {
-            guard x < b.maxX - 24 else { break }
-            ink.withAlphaComponent(0.18).setFill()
-            NSBezierPath(rect: CGRect(x: x + 8, y: mid - 6, width: 1, height: 12)).fill()
-            x += 17
-            x += text(s, small, soft, x: x, midY: mid, maxW: b.maxX - x - 12)
-        }
+        var x = icon.width > 0 ? icon.maxX + 8 : icon.maxX + 11
+        if p.tint == .focus { ink.setFill(); NSBezierPath(ovalIn: CGRect(x: x, y: mid - 4, width: 8, height: 8)).fill(); x += dot }
+        x += text(p.title, font(13, true), x: x, midY: mid, maxW: min(220, b.maxX - x - (p.tint == .mac ? 56 : 12))) + 5
+        text(p.rest, font(13), x: x, midY: mid, maxW: b.maxX - x - 12)
     }
 }
 
 /// F34 Dock 자리 알약(design 103): 캐릭터는 독 뒤에서 빼꼼, 곰에 커서를 올리면 머리 위에 작은 알약(캐릭터 그림 없이 글만).
-/// 0.4초 머물면 위로 펼침(같은 작업 중 목록), 누르면 오늘 카드.
+/// 0.4초 머물면 위로 펼침(오늘 할 일 목록), 누르면 투데이뷰.
 final class DockPill: NSView {
     let panel = FloatingPanel(size: CGSize(width: 160, height: 30))
     private let glass: LiquidGlassView
@@ -229,8 +204,6 @@ final class DockPill: NSView {
     var info = PillInfo() { didSet { if info != oldValue { content.needsDisplay = true } } }
     private(set) var expanded = false
     var onClick: () -> Void = {}
-    /// 펼침·접힘이 바뀔 때(⌘1~N 단축키를 걸고 풀기)
-    var onExpand: (Bool) -> Void = { _ in }
     /// 독 위 가운데 기준점(알약 아래 끝 가운데)
     private var anchor = CGPoint.zero
     /// 피할 곳(빼꼼 캐릭터). 겹치면 캐릭터 반대쪽 옆으로 비킨다
@@ -260,7 +233,7 @@ final class DockPill: NSView {
     }
 
     /// 접힌 크기(글만큼, 최대 360)
-    private var collapsedSize: CGSize { CGSize(width: min(360, max(120, ceil(PillDraw.contentWidth(info, short: false) + 26))), height: 30) }
+    private var collapsedSize: CGSize { CGSize(width: min(PillDraw.maxWidth, max(120, ceil(PillDraw.contentWidth(info, short: false) + 32))), height: 32) }
     private var expandedSize: CGSize { CGSize(width: PillDraw.expandedWidth, height: PillDraw.expandedHeight(info)) }
 
     /// `bottomCenter`: 알약 아래 끝 가운데(독 윗선 위). 화면 안으로 맞춘다
@@ -276,7 +249,7 @@ final class DockPill: NSView {
     func hide() {
         hoverWork?.cancel()
         hovered = false
-        if expanded { expanded = false; onExpand(false) }
+        if expanded { expanded = false }
         panel.orderOut(nil)
     }
 
@@ -302,7 +275,11 @@ final class DockPill: NSView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) { onClick() }
+    override func mouseUp(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if PillDraw.offRect(info, in: bounds, expanded: expanded, short: false)?.insetBy(dx: -4, dy: -4).contains(p) == true { SleepTimer.off(); return }
+        onClick()
+    }
 
     override func mouseEntered(with event: NSEvent) {
         hovered = true
@@ -330,23 +307,10 @@ final class DockPill: NSView {
         guard on != expanded, panel.isVisible else { return }
         expanded = on
         layoutPanel(in: screenFrame, animated: true)
-        onExpand(on)
     }
 }
 
 extension TaskStore {
-    /// 작업 중으로 꺼낸 시각(맥에만). 아이폰에서 표시한 것은 처음 본 때부터 잰다
-    static let sinceKey = "workingSince"
-    var workingSince: [String: Date] {
-        (UserDefaults.standard.dictionary(forKey: Self.sinceKey) as? [String: Double] ?? [:]).mapValues { Date(timeIntervalSince1970: $0) }
-    }
-    /// 작업 중 목록에 맞춰 시각을 더하고 뺀다(읽을 때마다)
-    func syncWorkingSince(now: Date = Date()) {
-        let old = UserDefaults.standard.dictionary(forKey: Self.sinceKey) as? [String: Double] ?? [:]
-        var new: [String: Double] = [:]
-        for i in items where i.working { new[i.id] = old[i.id] ?? now.timeIntervalSince1970 }
-        if new != old { UserDefaults.standard.set(new, forKey: Self.sinceKey) }
-    }
     /// 목록 ID → 카테고리 이름(알약·보드의 칩)
     func categoryName(_ listID: String?) -> String? {
         guard let listID, categoryIDs.contains(listID) else { return nil }

@@ -208,10 +208,10 @@ final class CapturePreview: NSView, NSDraggingSource {
         iv.imageScaling = .scaleProportionallyUpOrDown
         iv.autoresizingMask = [.width, .height]
         addSubview(iv)
-        note.font = .systemFont(ofSize: 11, weight: .medium)
-        note.textColor = .white
+        note.font = .systemFont(ofSize: 12, weight: .medium)
+        note.textColor = Style.ink
         note.drawsBackground = true
-        note.backgroundColor = NSColor.black.withAlphaComponent(0.6)
+        note.backgroundColor = Style.win
         note.isHidden = true
         note.frame = NSRect(x: 6, y: 6, width: w - 12, height: 18)
         addSubview(note)
@@ -289,16 +289,13 @@ final class CaptureStrip {
         let count = max(1, min(shots.count, 5))
         let w = max(320, CGFloat(count) * (thumb.width + gap) - gap + 32), h: CGFloat = 46 + thumb.height + 54
         let p = FloatingPanel(size: CGSize(width: w, height: h))
-        p.appearance = NSAppearance(named: .darkAqua)
         var x = body.midX - w / 2, y = body.minY - h - 8
         if y < v.minY + 8 { y = body.maxY + 8 }
         x = min(max(x, v.minX + 8), v.maxX - w - 8)
         p.setFrame(CGRect(x: x, y: min(y, v.maxY - h - 8), width: w, height: h), display: false)
-        let root = NSView(frame: CGRect(origin: .zero, size: p.frame.size))
-        let glass = makeGlass(cornerRadius: 18, frame: root.bounds)
-        root.addSubview(glass)
+        let root = SolidView(frame: CGRect(origin: .zero, size: p.frame.size), cornerRadius: 16)
         let title = NSTextField(labelWithString: shots.isEmpty ? "오늘 찍은 캡처가 없어요" : "오늘 찍은 캡처 \(shots.count)장")
-        title.font = .systemFont(ofSize: 13, weight: .bold); title.textColor = .white
+        title.font = .systemFont(ofSize: 14, weight: .bold); title.textColor = Style.ink
         title.frame = CGRect(x: 16, y: h - 32, width: w - 32, height: 18)
         root.addSubview(title)
         let tf = DateFormatter(); tf.dateFormat = "H:mm"
@@ -307,14 +304,15 @@ final class CaptureStrip {
             b.isBordered = false; b.imageScaling = .scaleProportionallyUpOrDown
             b.image = NSImage(data: shot.png)
             b.wantsLayer = true; b.layer?.cornerRadius = 8; b.layer?.masksToBounds = true
-            b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+            b.layer?.borderWidth = 1
+            Style.paint(b, fill: Style.group, border: Style.line)
             b.toolTip = tf.string(from: shot.date) + " · 누르면 다시 열고 복사해요"
             b.frame = CGRect(x: 16 + CGFloat(i) * (thumb.width + gap), y: 54, width: thumb.width, height: thumb.height)
             root.addSubview(b)
         }
         if shots.isEmpty {
             let note = NSTextField(labelWithString: "아래에서 바로 찍어 보세요.")
-            note.font = .systemFont(ofSize: 12); note.textColor = .white.withAlphaComponent(0.6)
+            note.font = .systemFont(ofSize: 12); note.textColor = Style.ink2
             note.frame = CGRect(x: 16, y: 54 + thumb.height / 2 - 8, width: w - 32, height: 16)
             root.addSubview(note)
         }

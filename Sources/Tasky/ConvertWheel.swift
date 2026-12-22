@@ -99,7 +99,7 @@ final class ConvertWheelView: NSView {
     required init?(coder: NSCoder) { fatalError() }
     deinit { spinTimer?.invalidate(); expandTimer?.invalidate() }
 
-    private func collapse() { expandTimer?.invalidate(); expandTimer = nil; expanded = nil; childWedges = []; updateGlass(); needsDisplay = true }
+    private func collapse() { expandTimer?.invalidate(); expandTimer = nil; expanded = nil; childWedges = []; needsDisplay = true }
 
     /// 펼친 동안은 자식 칸을 먼저 본다. 자식 칸 번호는 `items.count + i`
     private func hit(_ p: CGPoint) -> Int? {
@@ -129,7 +129,7 @@ final class ConvertWheelView: NSView {
                     guard let self, self.hovered == h else { return }
                     self.expanded = h
                     self.childWedges = WheelMath.children(of: self.wedges[h], count: self.items[h].children.count, start: self.arc.start, span: self.arc.span)
-                    self.updateGlass(); self.needsDisplay = true
+                    self.self.needsDisplay = true
                 }
             }
         }
@@ -146,9 +146,6 @@ final class ConvertWheelView: NSView {
         } else { onCenterDrop() }
         return true
     }
-
-    /// 유리(아래에 깔린 뷰). 시스템 유리면 레이어 마스크, 뒤 흐림이면 마스크 그림으로 고리 모양을 오린다
-    weak var glass: NSView?
 
     /// 모서리 둥근 부채꼴(칸 사이 간격은 평행하게). `inset`만큼 안쪽으로
     private func wedgePath(_ w: WheelMath.Wedge, gap: CGFloat, rad: CGFloat, inset: CGFloat = 0) -> NSBezierPath {
@@ -175,8 +172,8 @@ final class ConvertWheelView: NSView {
 
     private var centerRadius: CGFloat { min(46, (wedges.map(\.r0).min() ?? 52) - 6) }
 
-    /// 유리 모양: 고리(한 바퀴면 동그란 고리, 반원이면 둥근 반고리) + 가운데 원 + 펼친 하위 칸
-    private func glassPath() -> NSBezierPath {
+    /// 바탕 모양: 고리(한 바퀴면 동그란 고리, 반원이면 둥근 반고리) + 가운데 원 + 펼친 하위 칸
+    private func platePath() -> NSBezierPath {
         let p = NSBezierPath(); p.windingRule = .evenOdd
         var rings: [(CGFloat, CGFloat)] = []
         for w in wedges where !rings.contains(where: { $0 == (w.r0, w.r1) }) { rings.append((w.r0, w.r1)) }
@@ -194,48 +191,20 @@ final class ConvertWheelView: NSView {
         return p
     }
 
-    /// 유리 모양이 바뀌면(처음·펼침·접힘) 뒤 흐림 마스크를 다시 만든다
-    func updateGlass() {
-        guard let glass else { return }
-        let path = glassPath()
-        if let effect = glass as? NSVisualEffectView {
-            effect.maskImage = NSImage(size: bounds.size, flipped: false) { _ in NSColor.black.setFill(); path.fill(); return true }
-        } else {
-            let mask = CAShapeLayer(); mask.path = path.cgPath; mask.fillRule = .evenOdd
-            glass.wantsLayer = true; glass.layer?.mask = mask
-        }
-    }
-
-    private var isDark: Bool { effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
-
     override func draw(_ dirtyRect: NSRect) {
-        let dark = isDark
-        let navy = NSColor(red: 0x14 / 255.0, green: 0x21 / 255.0, blue: 0x3A / 255.0, alpha: 1)
-        let ink = dark ? NSColor.white : NSColor(red: 16 / 255.0, green: 26 / 255.0, blue: 42 / 255.0, alpha: 0.88)
-        let onFill = dark ? NSColor.white.withAlphaComponent(0.92) : navy, onText = dark ? navy : NSColor.white
-        let textShadow: NSShadow? = dark ? { let s = NSShadow(); s.shadowOffset = NSSize(width: 0, height: -1); s.shadowBlurRadius = 1.5; s.shadowColor = NSColor.black.withAlphaComponent(0.35); return s }() : nil
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let shape = glassPath()
-        // 그림자: 유리 바깥에만
+        let ink = Style.ink, onText = Style.onAccent
+        let shape = platePath()
+        // 그림자: 바탕 바깥에만
         NSGraphicsContext.saveGraphicsState()
         let outside = NSBezierPath(rect: bounds); outside.append(shape); outside.windingRule = .evenOdd; outside.addClip()
         let shadow = NSShadow(); shadow.shadowOffset = NSSize(width: 0, height: -12); shadow.shadowBlurRadius = 22
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.18); shadow.set()
         NSColor.black.setFill(); shape.fill()
         NSGraphicsContext.restoreGraphicsState()
-        // 유리 덧칠: 흰색 0.2 + 대각선 그라디언트
-        NSColor.white.withAlphaComponent(0.2).setFill(); shape.fill()
-        NSGradient(colorsAndLocations: (NSColor.white.withAlphaComponent(0.28), 0), (NSColor.white.withAlphaComponent(0.06), 0.6), (NSColor.white.withAlphaComponent(0.12), 1))?
-            .draw(in: shape, angle: -45)
-        // 테두리 빛 1.2pt: 왼쪽 위 0.95 → 가운데 0.25 → 오른쪽 아래 0.55
-        let reach = WheelMath.outerRadius(wedges + childWedges)
-        ctx.saveGState()
-        ctx.addPath(shape.cgPath); ctx.setLineWidth(1.2); ctx.replacePathWithStrokedPath(); ctx.clip()
-        NSGradient(colorsAndLocations: (NSColor.white.withAlphaComponent(0.95), 0), (NSColor.white.withAlphaComponent(0.25), 0.45), (NSColor.white.withAlphaComponent(0.55), 1))?
-            .draw(from: CGPoint(x: center.x - reach, y: center.y + reach), to: CGPoint(x: center.x + reach, y: center.y - reach), options: [])
-        ctx.restoreGState()
+        Style.win.setFill(); shape.fill()
+        Style.line.setStroke(); shape.lineWidth = 1; shape.stroke()
         // 칸 경계선(반원의 양 끝은 긋지 않는다)
-        (dark ? NSColor.white.withAlphaComponent(0.35) : NSColor(red: 16 / 255.0, green: 26 / 255.0, blue: 42 / 255.0, alpha: 0.1)).setStroke()
+        Style.line.setStroke()
         for w in wedges where arc.span >= 360 || abs(w.a0 - arc.start) > 0.01 {
             let a = w.a0 * .pi / 180, line = NSBezierPath()
             line.move(to: CGPoint(x: center.x + (w.r0 + 6) * cos(a), y: center.y + (w.r0 + 6) * sin(a)))
@@ -246,12 +215,12 @@ final class ConvertWheelView: NSView {
         let allWedges = wedges + childWedges
         let allItems = items + (expanded.map { items[$0].children } ?? [])
         if let e = expanded, e != hovered, e < wedges.count {
-            NSColor.white.withAlphaComponent(0.4).setFill(); wedgePath(wedges[e], gap: 0, rad: 14, inset: 4).fill()
+            Style.hover.setFill(); wedgePath(wedges[e], gap: 0, rad: 14, inset: 4).fill()
         }
         if let h = hovered, h < allWedges.count {
             NSGraphicsContext.saveGraphicsState()
             let s = NSShadow(); s.shadowOffset = NSSize(width: 0, height: -3); s.shadowBlurRadius = 6; s.shadowColor = NSColor.black.withAlphaComponent(0.18); s.set()
-            onFill.setFill(); wedgePath(allWedges[h], gap: 0, rad: 14, inset: 4).fill()
+            Style.accent.setFill(); wedgePath(allWedges[h], gap: 0, rad: 14, inset: 4).fill()
             NSGraphicsContext.restoreGraphicsState()
         }
         // 칸 이름: 형식 13pt, 동작·하위 11.5·11pt. 동작 이름은 마지막 띄어쓰기에서 두 줄
@@ -259,17 +228,16 @@ final class ConvertWheelView: NSView {
             let on = i == hovered, item = allItems[i], isChild = i >= wedges.count
             let mid = (w.a0 + w.a1) / 2 * .pi / 180, r = (w.r0 + w.r1) / 2
             let p = CGPoint(x: center.x + r * cos(mid), y: center.y + r * sin(mid))
-            var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: isChild ? 11 : item.isFormat ? 13 : 11.5, weight: .bold), .foregroundColor: on ? onText : ink]
-            if !on, let textShadow { attrs[.shadow] = textShadow }
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: !isChild && item.isFormat ? 13 : 12, weight: .bold), .foregroundColor: on ? onText : ink]
             var parts = [item.title]
             if !item.isFormat, !isChild, let sp = item.title.lastIndex(of: " ") { parts = [String(item.title[..<sp]), String(item.title[item.title.index(after: sp)...])] }
             if isChild, let x = item.title.firstIndex(of: "×") { parts = [String(item.title[...x]), String(item.title[item.title.index(after: x)...])] }   // 해상도는 × 뒤에서 두 줄
             var lines = parts.map { NSAttributedString(string: $0, attributes: attrs) }
             if let note = item.note {
-                var n = attrs; n[.font] = NSFont.systemFont(ofSize: 9, weight: .semibold); n[.foregroundColor] = (on ? onText : ink).withAlphaComponent(0.7)
+                var n = attrs; n[.font] = NSFont.systemFont(ofSize: 12, weight: .regular); n[.foregroundColor] = on ? onText : Style.ink2
                 lines.append(NSAttributedString(string: note, attributes: n))
             }
-            let lh: CGFloat = 13.5
+            let lh: CGFloat = 14.5
             for (k, l) in lines.enumerated() {
                 let sz = l.size(), y = p.y + (CGFloat(lines.count - 1) / 2 - CGFloat(k)) * lh
                 l.draw(at: CGPoint(x: p.x - sz.width / 2, y: y - sz.height / 2))
@@ -278,24 +246,22 @@ final class ConvertWheelView: NSView {
         // 가운데 원
         let r = centerRadius
         let circle = NSBezierPath(ovalIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-        NSColor.white.withAlphaComponent(0.75).setStroke(); circle.lineWidth = 1; circle.stroke()
+        Style.line.setStroke(); circle.lineWidth = 1; circle.stroke()
         let para = NSMutableParagraphStyle(); para.alignment = .center; para.lineBreakMode = .byTruncatingTail
-        func attrs(_ size: CGFloat, _ weight: NSFont.Weight, _ alpha: CGFloat) -> [NSAttributedString.Key: Any] {
-            var a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: ink.withAlphaComponent(ink.alphaComponent * alpha), .paragraphStyle: para]
-            if let textShadow { a[.shadow] = textShadow }
-            return a
+        func attrs(_ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> [NSAttributedString.Key: Any] {
+            [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: para]
         }
         func lines(_ texts: [String]) {
             let h: CGFloat = 15, top = center.y + CGFloat(texts.count) * h / 2
             for (k, s) in texts.enumerated() {
-                NSAttributedString(string: s, attributes: k == 0 ? attrs(12.5, .bold, 1) : attrs(10, .medium, 0.75))
+                NSAttributedString(string: s, attributes: k == 0 ? attrs(12.5, .bold, ink) : attrs(12, .regular, Style.ink2))
                     .draw(in: CGRect(x: center.x - r + 6, y: top - CGFloat(k + 1) * h, width: r * 2 - 12, height: h))
             }
         }
         if let working {
             let arc = NSBezierPath()
             arc.appendArc(withCenter: center, radius: r - 6, startAngle: angle, endAngle: angle + 250)
-            (dark ? NSColor.white : NSColor(red: 0x2F / 255.0, green: 0x6B / 255.0, blue: 1, alpha: 1)).setStroke()
+            Style.on.setStroke()
             arc.lineWidth = 4; arc.lineCapStyle = .round; arc.stroke()
             lines([working, "바꾸는 중"])
         } else if let i = hovered, i < allItems.count {
@@ -305,7 +271,7 @@ final class ConvertWheelView: NSView {
                 let s: CGFloat = r * 1.1
                 thumbnail.draw(in: CGRect(x: center.x - s / 2, y: center.y - s / 2 + 8, width: s, height: s * 0.75), from: .zero, operation: .sourceOver, fraction: 1)
             }
-            NSAttributedString(string: caption, attributes: attrs(10, .bold, 1))
+            NSAttributedString(string: caption, attributes: attrs(12, .bold, ink))
                 .draw(in: CGRect(x: center.x - r + 6, y: center.y - r + 12, width: r * 2 - 12, height: 14))
         }
     }
@@ -316,6 +282,8 @@ final class ConvertWheel {
     private(set) var panel: FloatingPanel?
     private var view: ConvertWheelView?
     private var dragTimer: Timer?
+    /// 어떻게 닫혔든(고르지 않고 그만둠·가운데에 놓음·서랍 키) 부른다. 곰이 '파일이 가까이 옴'에 머물지 않게
+    var onClose: () -> Void = {}
 
     func open(items: [WheelItem], files: [URL], center c: CGPoint, in v: CGRect, onCenterDrop: @escaping () -> Void, onParentDrop: @escaping () -> Void = {}) {
         close()
@@ -338,15 +306,7 @@ final class ConvertWheel {
         wv.caption = files.count > 1 ? "\(files.count)개" : Self.sizeText(files.first)
         wv.onCenterDrop = { [weak self] in self?.close(); onCenterDrop() }
         wv.onPick = { [weak wv] i in guard let wv, i < ordered.count else { return }; wv.hovered = nil; ordered[i].action() }
-        // 유리(시스템 유리, 없으면 뒤 흐림)를 아래에 깔고, 칸 그림은 그 위에
-        let container = NSView(frame: wv.frame)
-        let glass: NSView
-        if let cls = systemGlass { glass = cls.init(frame: wv.frame) }   // macOS 26+: 시스템 리퀴드 글래스
-        else { let e = NSVisualEffectView(frame: wv.frame); e.material = .popover; e.blendingMode = .behindWindow; e.state = .active; glass = e }
-        container.addSubview(glass); container.addSubview(wv)
-        wv.glass = glass
-        wv.updateGlass()
-        p.contentView = container
+        p.contentView = wv
         p.orderFrontRegardless()
         panel = p; view = wv
         Self.thumbnail(files.first) { [weak wv] img in wv?.thumbnail = img }
@@ -365,7 +325,9 @@ final class ConvertWheel {
     func close() {
         dragTimer?.invalidate(); dragTimer = nil
         view?.working = nil
-        panel?.orderOut(nil); panel = nil; view = nil
+        guard let p = panel else { return }
+        p.orderOut(nil); panel = nil; view = nil
+        onClose()
     }
 
     static func sizeText(_ url: URL?) -> String {

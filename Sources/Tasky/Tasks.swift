@@ -116,7 +116,7 @@ struct TaskItem {
     var done = false
     /// F32: 끝낸 시각(오늘 끝낸 할 일 정렬·날짜 판정)
     var doneAt: Date? = nil
-    /// F34 작업 큐: 미리 알림 목록(카테고리) ID, 우선순위, 작업 중(메모 첫 줄 표시)
+    /// 미리 알림 목록(카테고리) ID, 우선순위, 아직 옮기지 못한 '작업 중' 표시
     var listID: String? = nil
     var priority: TaskPriority = .normal
     var working = false
@@ -214,6 +214,8 @@ final class TaskStore {
     private(set) var items: [TaskItem] = []
     /// F32: 오늘 끝낸 미리 알림(취소선 줄). 알림·남은 수 계산이 쓰는 `items`와 섞지 않는다
     private(set) var doneItems: [TaskItem] = []
+    /// 미리 알림을 한 번이라도 읽었는지(그 전에는 불러오는 중)
+    private(set) var loaded = false
     private var observing = false
 
     static var remindersOn: Bool {
@@ -298,15 +300,16 @@ final class TaskStore {
         }
         guard useReminders else { items = events.filter { !deleting.contains($0.id) }; doneItems = []; changed(); return }
         store.fetchReminders(matching: store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)) { [weak self] rs in
-            let list = (rs ?? []).map { TaskItem(reminder: $0) }
             guard let self else { return }
             let start = Calendar.current.startOfDay(for: Date())
             self.store.fetchReminders(matching: self.store.predicateForCompletedReminders(withCompletionDateStarting: start, ending: Date(), calendars: nil)) { done in
                 let doneList = (done ?? []).map { TaskItem(reminder: $0, done: true, doneAt: $0.completionDate) }
                 DispatchQueue.main.async {
+                    if let rs { _ = self.moveWorking(rs) }   // 읽지 못했으면(nil) 끝난 것으로 보지 않는다
+                    let list = (rs ?? []).map { TaskItem(reminder: $0) }
+                    self.loaded = true
                     self.items = (events + list).filter { !self.deleting.contains($0.id) }
                     self.doneItems = doneList.filter { !self.deleting.contains($0.id) }
-                    self.syncWorkingSince()   // F34 알약 경과 시간
                     self.changed()
                 }
             }
@@ -375,33 +378,41 @@ final class TaskStore {
         NotificationCenter.default.post(name: Self.changedNote, object: nil)
     }
 
-    /// 이름·날짜 고치기. 미리 알림은 마감과 알람을, 일정은 길이를 유지한 채 시작 시각을 바꾼다.
-    func update(_ item: TaskItem, title: String, date: Date?, hasTime: Bool) -> String? {
+    /// 이름·날짜·우선순위 고치기. 바뀐 것만 건드린다(이름만 고쳤을 때 알람이 지워지지 않게). 일정은 길이를 유지한 채 시작 시각을 바꾼다.
+    func update(_ item: TaskItem, title: String, date: Date?, hasTime: Bool, priority: TaskPriority? = nil) -> String? {
         guard let ref = item.ref, ref.calendar.allowsContentModifications else { return "이 항목은 고칠 수 없어요." }
-        ref.title = title.isEmpty ? ref.title : title
-        do {
-            if let r = ref as? EKReminder {
+        let name = title.isEmpty ? item.title : title, moved = date != item.date || hasTime != item.hasTime
+        if ref is EKReminder {
+            if date == nil, moved, repeats(item) { return "되풀이하는 일이라 날짜를 뺄 수 없어요" }
+            guard moved || name != item.title || (priority ?? item.priority) != item.priority else { return nil }
+            let (error, undo) = edit(item) { r in
+                r.title = name
+                if let priority, priority != item.priority { r.priority = priority.ek }
+                guard moved else { return }
                 r.dueDateComponents = date.map { Calendar.current.dateComponents(hasTime ? [.year, .month, .day, .hour, .minute] : [.year, .month, .day], from: $0) }
                 r.alarms = hasTime ? date.map { [EKAlarm(absoluteDate: $0)] } : nil
-                try store.save(r, commit: true)
-            } else if let e = ref as? EKEvent {
-                guard let date else { return "일정에는 날짜가 필요해요." }
-                let start = hasTime ? date : Calendar.current.startOfDay(for: date)
-                let end = TaskLogic.eventEnd(start: start, hasTime: hasTime, old: (e.startDate, e.endDate, e.isAllDay))
-                e.isAllDay = !hasTime
-                e.startDate = start; e.endDate = end
-                try store.save(e, span: .thisEvent)
             }
-        } catch { NSLog("Tasky 고치기 실패: \(error)"); store.reset(); reload(); return "고치지 못했어요: \(error.localizedDescription)" }
+            if error == nil { DoneToast.show(text: "‘\(name)’ 고쳤어요", undo: undo) }
+            return error
+        }
+        guard let e = ref as? EKEvent else { return nil }
+        guard let date else { return "일정에는 날짜가 필요해요." }
+        e.title = name
+        if moved {
+            let start = hasTime ? date : Calendar.current.startOfDay(for: date)
+            let end = TaskLogic.eventEnd(start: start, hasTime: hasTime, old: (e.startDate, e.endDate, e.isAllDay))
+            e.isAllDay = !hasTime
+            e.startDate = start; e.endDate = end
+        }
+        do { try store.save(e, span: .thisEvent) }
+        catch { NSLog("Tasky 고치기 실패: \(error)"); store.reset(); reload(); return "고치지 못했어요: \(error.localizedDescription)" }
         reload()
+        DoneToast.show(text: "‘\(name)’ 고쳤어요")
         return nil
     }
 
     func complete(_ item: TaskItem) {
         guard let r = item.ref as? EKReminder else { return }
-        // 끝낸 일에 '작업 중' 표시가 남으면 아이폰에서 완료를 풀거나 반복 할 일의 다음 회차가 바로 작업 중이 된다
-        let wasWorking = TaskQueue.isWorking(r.notes)
-        if wasWorking { r.notes = TaskQueue.setWorking(r.notes, false) }
         r.isCompleted = true
         try? store.save(r, commit: true)
         reload()
@@ -409,7 +420,6 @@ final class TaskStore {
         DoneToast.show(item.title) { [weak self] in   // F26: 4초 동안 되돌리기
             guard let self else { return }
             r.isCompleted = false
-            if wasWorking, TaskQueue.canStart(working: TaskQueue.workingCount(self.items)) { r.notes = TaskQueue.setWorking(r.notes, true) }
             try? self.store.save(r, commit: true)
             self.reload()
         }
@@ -518,7 +528,7 @@ final class TaskAlerts {
             if let key = TaskLogic.alertKey(item, at: snoozed[item.id] ?? item.date) { alerted.insert(key) }
             post(.todo(item))
         }
-        let pending = TaskLogic.pending(items, now: now)
+        let pending = TaskStore.shared.today.todos   // 오늘 할 일만 센다
         if TaskLogic.nudgeDue(remaining: pending.count, last: lastNudge, now: now, minutes: TaskStore.nudgeMinutes) {
             lastNudge = now
             post(.nudge(pending))
@@ -528,6 +538,7 @@ final class TaskAlerts {
     /// 집중 모드면 띄우지 않는다(F27). 집중(F34) 중이면 모아 두었다 울릴 때마다 보낸다.
     /// 일정이 시작하는 알림만은 집중 중에도 바로 띄운다(사용자 결정 2026-12-21)
     private func post(_ n: TaskNotice) {
+        if AwaySign.shared.isOn { held = Self.hold(held, n); return }   // 자리 비움 표시가 끝난 뒤 한 번만
         guard !FocusState.isOn else { return }
         if FocusSession.shared.isOn {
             held = Self.hold(held, n)
@@ -561,10 +572,16 @@ final class TaskAlerts {
 
     /// 집중 알림이 울리거나 그만둠: 모아 둔 알림을 보낸다(집중이 켜져 있어도 다시 모으지 않게 바로)
     func releaseHeld() {
+        guard !AwaySign.shared.isOn else { return }
+        let all = takeHeld()
+        guard !FocusState.isOn else { return }
+        all.forEach { onDue($0) }
+    }
+    /// 모아 둔 알림을 꺼내고 비운다
+    func takeHeld() -> [TaskNotice] {
         let ids = Set(TaskStore.shared.items.map(\.id)), all = held
         held = []
-        guard !FocusState.isOn else { return }
-        all.compactMap { Self.fresh($0, ids: ids) }.forEach { onDue($0) }
+        return all.compactMap { Self.fresh($0, ids: ids) }
     }
 
     /// 알겠어요(알림 끄기): 이 일정의 남은 알림(시작할 때 포함)을 보내지 않는다
@@ -625,7 +642,7 @@ final class TaskAlertPanel {
         // 시작 시각에 온 일정 알림은 미룰 필요가 없다(버튼 하나)
         let atStart: Bool = { if case .event(let i, _) = n, let d = i.date { return d.timeIntervalSinceNow < 60 }; return false }()
         let w: CGFloat = 320
-        let base: CGFloat = atStart ? 140 : 214 + (isEvent ? 18 : 0)
+        let base: CGFloat = atStart ? 140 : 215 + (isEvent ? 21 : 0)
         let h: CGFloat = base + (expanded ? 190 : 0) + (next.isEmpty ? 0 : 30 + CGFloat(next.count) * 20)
         let size = CGSize(width: w, height: h)
         let shown = petFrame.intersection(v).isNull ? petFrame : petFrame.intersection(v)
@@ -634,11 +651,7 @@ final class TaskAlertPanel {
         let y = min(max(shown.midY - h / 2, v.minY + 8), v.maxY - h - 8)
         panel = FloatingPanel(size: size)
         panel.setFrame(CGRect(x: x, y: y, width: w, height: h), display: false)
-        panel.appearance = NSAppearance(named: .darkAqua)
-        let root = NSView(frame: CGRect(origin: .zero, size: size))
-        let glass = makeGlass(cornerRadius: 20, frame: root.bounds)
-        glass.autoresizingMask = [.width, .height]
-        root.addSubview(glass)
+        let root = SolidView(frame: CGRect(origin: .zero, size: size), cornerRadius: 16)
 
         func label(_ s: String, _ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> NSTextField {
             let f = NSTextField(labelWithString: s)
@@ -660,10 +673,10 @@ final class TaskAlertPanel {
             }
             self.close(next: true)
         }
-        var views: [NSView] = [label(t.lead, 12, .semibold, .white.withAlphaComponent(0.6)), label(t.title, 22, .heavy, .white), label(t.sub, 12, .medium, .white.withAlphaComponent(0.6)), main]
-        if !atStart { views.append(label(item == nil ? "나중에 다시" : "다시 알려 줘요", 11, .bold, .white.withAlphaComponent(0.5))) }
-        let chipViews: [NSView] = Self.chips.map { m in PillButton(Self.minutesText(m), primary: false) { snooze(m) } } + [
-            PillButton(expanded ? "접기" : "직접 고르기", primary: false) { [weak self] in
+        var views: [NSView] = [label(t.lead, 12, .regular, Style.ink2), label(t.title, 20, .bold, Style.ink), label(t.sub, 12, .regular, Style.ink2), main]
+        if !atStart { views.append(label(item == nil ? "나중에 다시" : "다시 알려 줘요", 12, .regular, Style.ink2)) }
+        let chipViews: [NSView] = Self.chips.map { m in PillButton(Self.minutesText(m), primary: false, size: 12) { snooze(m) } } + [
+            PillButton(expanded ? "접기" : "직접 고르기", primary: false, size: 12) { [weak self] in
                 guard let self else { return }
                 self.panel.orderOut(nil)
                 Self.current = TaskAlertPanel(n, petFrame, v, expanded: !expanded)
@@ -681,12 +694,12 @@ final class TaskAlertPanel {
             confirm.widthAnchor.constraint(equalToConstant: w - 40).isActive = true
             views += [wheel, confirm]
         }
-        if isEvent && !atStart { views.append(label("알림을 끄지 않으면 시작할 때 한 번 더 알려 줘요", 10, .medium, .white.withAlphaComponent(0.45))) }
+        if isEvent && !atStart { views.append(label("알림을 끄지 않으면 시작할 때 한 번 더 알려 줘요", 12, .regular, Style.ink2)) }
         if !next.isEmpty {
             let sep = NSBox(); sep.boxType = .separator
             views.append(sep)
-            views.append(label("다음", 11, .semibold, .white.withAlphaComponent(0.5)))
-            views += next.map { label($0.title, 13, .medium, .white) }
+            views.append(label("다음", 12, .regular, Style.ink2))
+            views += next.map { label($0.title, 13, .medium, Style.ink) }
         }
         let stack = NSStackView(views: views)
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 6
@@ -717,22 +730,32 @@ final class TaskAlertPanel {
     }
 }
 
-/// F27 둥근 버튼(파랑 = 주 동작, 유리 = 보조). 포커스를 받지 않는다.
+/// F27 둥근 버튼(강조색 = 주 동작, 옅은 바탕 = 보조). 포커스를 받지 않는다.
 final class PillButton: NSButton {
-    private let handler: () -> Void
-    init(_ title: String, primary: Bool, _ handler: @escaping () -> Void) {
-        self.handler = handler
+    var handler: () -> Void
+    private let primary: Bool, size: CGFloat
+    init(_ title: String, primary: Bool, size: CGFloat = 13, _ handler: @escaping () -> Void) {
+        self.handler = handler; self.primary = primary; self.size = size
         super.init(frame: .zero)
         isBordered = false; wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.backgroundColor = (primary ? NSColor.systemBlue : NSColor.white.withAlphaComponent(0.12)).cgColor
-        attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+        layer?.cornerRadius = 8
+        setTitle(title); recolor()
         refusesFirstResponder = true
         target = self; action = #selector(run)
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func run() { handler() }
-    func setTitle(_ t: String) { attributedTitle = NSAttributedString(string: t, attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)]) }
+    func setTitle(_ t: String) {
+        attributedTitle = NSAttributedString(string: t, attributes: [.foregroundColor: primary ? Style.onAccent : Style.ink, .font: NSFont.systemFont(ofSize: size, weight: primary ? .semibold : .medium)])
+    }
+    override var intrinsicContentSize: NSSize { let s = super.intrinsicContentSize; return NSSize(width: s.width + 20, height: s.height) }
+    override func viewDidChangeEffectiveAppearance() { recolor() }
+    /// 여러 개 가운데 고른 것
+    var picked = false { didSet { recolor(); setAccessibilityLabel(title + (picked ? ", 고름" : "")) } }
+    private func recolor() {
+        Style.paint(self, fill: primary ? Style.accent : Style.hover, border: picked ? Style.accentText : Style.ctl)
+        layer?.borderWidth = picked ? 2 : Style.moreContrast ? 1 : 0
+    }
 }
 
 /// F28 굴리는 고르기(아이폰 휠처럼): 스크롤·끌기·누르기로 고르고, 가운데 줄이 고른 값
@@ -764,7 +787,7 @@ final class WheelPicker: NSView {
     private func step(_ k: Int) { selected = min(max(selected + k, 0), values.count - 1) }
     override func draw(_ dirtyRect: NSRect) {
         let band = CGRect(x: 0, y: bounds.midY - rowH / 2, width: bounds.width, height: rowH)
-        NSColor.white.withAlphaComponent(0.12).setFill()
+        Style.hover.setFill()
         NSBezierPath(roundedRect: band, xRadius: 9, yRadius: 9).fill()
         let para = NSMutableParagraphStyle(); para.alignment = .center
         for k in -2...2 {
@@ -772,7 +795,7 @@ final class WheelPicker: NSView {
             guard values.indices.contains(i) else { continue }
             let on = k == 0
             let s = NSAttributedString(string: values[i], attributes: [.font: NSFont.systemFont(ofSize: on ? 17 : 13, weight: on ? .heavy : .medium),
-                                                                       .foregroundColor: NSColor.white.withAlphaComponent(on ? 1 : 0.35 - 0.1 * CGFloat(abs(k) - 1)), .paragraphStyle: para])
+                                                                       .foregroundColor: on ? Style.ink : Style.ink2, .paragraphStyle: para])
             let hgt = s.size().height
             s.draw(in: CGRect(x: 0, y: bounds.midY - CGFloat(k) * rowH - hgt / 2, width: bounds.width, height: hgt))
         }
@@ -781,10 +804,11 @@ final class WheelPicker: NSView {
 
 // MARK: - 고치기
 
-/// 할 일·일정 고치기 팝오버(투데이뷰 줄)와 시각 글
+/// 할 일·일정 고치기: 줄 옆에 뜨는 작은 창(이름 · 날짜 · 시간 · 우선순위). Esc·바깥 누르기로 닫힌다
 final class TaskEditor {
     static let shared = TaskEditor()
-    private var popover: NSPopover?
+    private var panel: FloatingPanel?
+    private var monitors: [Any] = []
 
     static func timeText(_ d: Date, hasTime: Bool) -> String {
         let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR")
@@ -795,59 +819,148 @@ final class TaskEditor {
         return "\(day) \(f.string(from: d))"
     }
 
-    /// 이름 + 날짜(시간 켜기·끄기, 날짜 빼기)
-    func edit(_ item: TaskItem, from row: NSView) {
-        popover?.close()
-        let name = NSTextField(string: item.title)
-        name.widthAnchor.constraint(equalToConstant: 240).isActive = true
-        let hasDate = ClosureButton("날짜") {}
-        hasDate.setButtonType(.switch)
-        hasDate.state = item.date == nil ? .off : .on
-        let picker = NSDatePicker()
-        picker.datePickerStyle = .clockAndCalendar
-        picker.datePickerElements = item.hasTime ? [.yearMonthDay, .hourMinute] : [.yearMonthDay]
-        picker.dateValue = item.date ?? Date()
-        picker.isHidden = item.date == nil
-        let time = TimeField(syncing: picker)
-        time.isHidden = item.date == nil || !item.hasTime
-        let timeOn = ClosureButton("시간") {}
-        timeOn.setButtonType(.switch)
-        timeOn.state = item.hasTime ? .on : .off
-        timeOn.isHidden = item.date == nil
-        timeOn.handler = { [weak picker, weak timeOn, weak time] in
-            picker?.datePickerElements = timeOn?.state == .on ? [.yearMonthDay, .hourMinute] : [.yearMonthDay]
-            time?.isHidden = timeOn?.state != .on
+    /// 날짜 칸 글: "12월 22일"(다른 해면 연도까지)
+    static func dateField(_ d: Date, now: Date = Date()) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR")
+        f.dateFormat = Calendar.current.isDate(d, equalTo: now, toGranularity: .year) ? "M월 d일" : "yyyy년 M월 d일"
+        return f.string(from: d)
+    }
+    enum Parsed: Equatable { case none, date(Date, hasTime: Bool), bad(String) }
+    /// 날짜·시간 칸을 읽는다(순수 계산). 시간만 적으면 오늘로 본다
+    static func read(date: String, time: String, now: Date, calendar: Calendar = .current) -> Parsed {
+        let ds = date.trimmingCharacters(in: .whitespaces), ts = time.trimmingCharacters(in: .whitespaces)
+        if ds.isEmpty, ts.isEmpty { return .none }
+        var day = calendar.startOfDay(for: now)
+        if !ds.isEmpty {
+            let n = ds.split { !$0.isNumber }.compactMap { Int($0) }
+            if ds.contains("년"), n.count == 3 {
+                var c = DateComponents(); c.year = n[0]; c.month = n[1]; c.day = n[2]
+                guard let d = calendar.date(from: c), calendar.component(.day, from: d) == n[2], calendar.component(.month, from: d) == n[1] else { return .bad("없는 날짜예요") }
+                day = d
+            } else if let d = QuickParse.parse(ds, now: now, calendar: calendar).date { day = calendar.startOfDay(for: d) }
+            else { return .bad("날짜를 “12월 28일”이나 “내일”처럼 적어 주세요") }
         }
-        hasDate.isHidden = item.isEvent   // 일정은 날짜를 뺄 수 없다
-        let problem = NSTextField(labelWithString: "")
-        problem.font = .systemFont(ofSize: 11); problem.textColor = .systemRed; problem.isHidden = true
-        let timeRow = NSStackView(views: [timeOn, time])
-        let box = NSStackView(views: [name, hasDate, picker, timeRow, problem])
-        box.orientation = .vertical; box.alignment = .leading
-        box.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        let vc = NSViewController(); vc.view = box
-        let pop = NSPopover(); pop.contentViewController = vc; pop.behavior = .transient
-        func fit() { box.frame.size = box.fittingSize; pop.contentSize = box.fittingSize }
-        hasDate.handler = { [weak picker, weak timeOn] in
-            let on = hasDate.state == .on
-            picker?.isHidden = !on; timeOn?.isHidden = !on
-            time.isHidden = !on || timeOn?.state != .on
-            fit()
+        guard !ts.isEmpty else { return .date(day, hasTime: false) }
+        let n = ts.split(separator: ":").compactMap { Int($0) }
+        if ts.contains(":"), n.count == 2, ts.allSatisfy({ $0.isNumber || $0 == ":" }) {
+            guard (0..<24).contains(n[0]), (0..<60).contains(n[1]) else { return .bad("없는 시각이에요") }
+            return .date(calendar.date(bySettingHour: n[0], minute: n[1], second: 0, of: day)!, hasTime: true)
         }
-        let save = ClosureButton("저장") { [weak pop, weak name, weak picker, weak timeOn, weak problem] in
-            guard let name, let picker, let timeOn else { return }
-            let dated = hasDate.state == .on, timed = dated && timeOn.state == .on
-            let date = dated ? (timed ? picker.dateValue : Calendar.current.startOfDay(for: picker.dateValue)) : nil
-            if let msg = TaskStore.shared.update(item, title: name.stringValue.trimmingCharacters(in: .whitespaces), date: date, hasTime: timed) {
-                problem?.stringValue = msg; problem?.isHidden = false; fit()
-            } else { pop?.close() }
+        let r = QuickParse.parse(ts, now: now, calendar: calendar)
+        guard r.hasTime, let d = r.date else { return .bad("시간을 “15:00”이나 “3시”처럼 적어 주세요") }
+        let c = calendar.dateComponents([.hour, .minute], from: d)
+        return .date(calendar.date(bySettingHour: c.hour!, minute: c.minute!, second: 0, of: day)!, hasTime: true)
+    }
+
+    /// `row`: 줄의 화면 자리. 투데이뷰는 창 오른쪽, 모든 할 일은 줄 아래
+    func edit(_ item: TaskItem, near row: CGRect, of parent: NSWindow, below: Bool) {
+        close()
+        let f = DateFormatter(); f.dateFormat = "H:mm"
+        let dateText = item.date.map { Self.dateField($0) } ?? "", timeText = item.hasTime ? item.date.map(f.string) ?? "" : ""
+        let name = FieldBox(item.title, label: "이름"), date = FieldBox(dateText, placeholder: "날짜 없음", label: "날짜"), time = FieldBox(timeText, placeholder: "시간 없음", label: "시간")
+        let pri = SegmentBar(TaskPriority.allCases.map(\.title), selected: item.priority.rawValue, label: "우선순위")
+        let problem = NSTextField(wrappingLabelWithString: "")
+        problem.font = .systemFont(ofSize: 12); problem.textColor = Style.now; problem.isHidden = true
+        problem.preferredMaxLayoutWidth = 248
+        func line(_ s: String, _ v: NSView, _ h: CGFloat = 30) -> NSView {
+            let l = NSTextField(labelWithString: s); l.font = .systemFont(ofSize: 13); l.textColor = Style.ink2
+            l.widthAnchor.constraint(equalToConstant: 48).isActive = true
+            v.widthAnchor.constraint(equalToConstant: 190).isActive = true
+            v.heightAnchor.constraint(equalToConstant: h).isActive = true
+            let s = NSStackView(views: [l, v]); s.spacing = 10
+            return s
         }
-        save.keyEquivalent = "\r"
-        box.addArrangedSubview(save)
-        fit()
-        popover = pop
-        pop.show(relativeTo: row.bounds, of: row, preferredEdge: .maxX)
-        pop.contentViewController?.view.window?.makeFirstResponder(name)
+        let save = { [weak self] in
+            guard let self else { return }
+            var to: (Date?, Bool) = (item.date, item.hasTime)
+            if date.text != dateText || time.text != timeText {
+                switch Self.read(date: date.text, time: time.text, now: Date()) {
+                case .none: to = (nil, false)
+                case .date(let d, let h): to = (d, h)
+                case .bad(let why): problem.stringValue = why; problem.isHidden = false; self.fit(); NSSound.beep(); return
+                }
+            }
+            let title = name.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let e = TaskStore.shared.update(item, title: title, date: to.0, hasTime: to.1, priority: TaskPriority(rawValue: pri.selected)) {
+                problem.stringValue = e; problem.isHidden = false; self.fit(); NSSound.beep()
+            } else { self.close() }
+        }
+        [name, date, time].forEach { $0.onEnter = save }
+        let del = PillButton("지우기", primary: false, size: 12) { [weak self] in self?.close(); TaskStore.shared.deleteLater(item) }
+        let gap = NSView(); gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let buttons = NSStackView(views: [del, gap, PillButton("취소", primary: false, size: 12) { [weak self] in self?.close() }, PillButton("저장", primary: true, size: 12, save)])
+        buttons.spacing = 6
+        buttons.widthAnchor.constraint(equalToConstant: 248).isActive = true
+        buttons.arrangedSubviews.filter { $0 !== gap }.forEach { $0.heightAnchor.constraint(equalToConstant: 22).isActive = true }
+        let box = NSStackView(views: [line("이름", name), line("날짜", date), line("시간", time)] + (item.isEvent ? [] : [line("우선순위", pri)]) + [problem, buttons])
+        box.orientation = .vertical; box.alignment = .leading; box.spacing = 10
+        box.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        let p = FloatingPanel(size: box.fittingSize)
+        p.keyable = true; p.level = .normal; p.isFloatingPanel = false; p.hasShadow = true
+        p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        let root = SolidView(frame: CGRect(origin: .zero, size: box.fittingSize), cornerRadius: 12)
+        root.fill = Style.group; root.edge = Style.ctl
+        box.frame = root.bounds; box.autoresizingMask = [.width, .height]
+        root.addSubview(box)
+        p.contentView = root
+        let v = (parent.screen ?? NSScreen.main)?.visibleFrame ?? row, s = box.fittingSize
+        var x = below ? row.minX + 20 : parent.frame.maxX + 8, top = below ? row.minY - 4 : row.maxY + 8
+        if x + s.width > v.maxX - 8 { x = below ? v.maxX - s.width - 8 : parent.frame.minX - s.width - 8 }
+        if x < v.minX + 8 { x = min(row.minX + 60, v.maxX - s.width - 8); top = row.minY - 4 }
+        top = max(top, v.minY + s.height + 8)
+        p.setFrame(CGRect(x: x, y: min(top, v.maxY - 8) - s.height, width: s.width, height: s.height), display: true)
+        parent.addChildWindow(p, ordered: .above)
+        panel = p; content = box
+        p.makeKeyAndOrderFront(nil)
+        p.makeFirstResponder(name.field); name.field.selectText(nil)
+        monitors = [
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                guard let self, e.window === self.panel, e.keyCode == 53, (self.panel?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return e }
+                self.close(); return nil
+            },
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+                if let self, e.window !== self.panel { self.close() }
+                return e
+            },
+        ].compactMap { $0 }
+    }
+    private weak var content: NSStackView?
+    private func fit() {
+        guard let p = panel, let c = content else { return }
+        let s = c.fittingSize
+        p.setFrame(CGRect(x: p.frame.minX, y: p.frame.maxY - s.height, width: s.width, height: s.height), display: true)
+    }
+    func close() {
+        guard let p = panel else { return }
+        monitors.forEach(NSEvent.removeMonitor); monitors = []
+        let parent = p.parent
+        panel = nil
+        p.orderOut(nil)
+        parent?.makeKey()
+    }
+}
+
+/// 여럿 중 하나 고르기(고른 칸 accent)
+final class SegmentBar: Canvas {
+    let titles: [String]
+    var selected: Int { didSet { needsDisplay = true } }
+    var onChange: (Int) -> Void = { _ in }
+    init(_ titles: [String], selected: Int, label: String) {
+        self.titles = titles; self.selected = selected
+        super.init(frame: .zero)
+        setAccessibilityLabel(label)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func paint() {
+        fill(bounds, 8, Style.hover); if Style.moreContrast { stroke(bounds, 8, Style.line) }
+        let w = (bounds.width - 4) / CGFloat(titles.count)
+        for (k, s) in titles.enumerated() {
+            let r = CGRect(x: 2 + CGFloat(k) * w, y: 2, width: w, height: bounds.height - 4), on = k == selected
+            if on { fill(r, 6, Style.accent) }
+            let t = Self.text(s, 13, on ? Style.onAccent : Style.ink2, on ? .semibold : .regular)
+            line(t, x: r.midX - min(t.size().width, w - 4) / 2, mid: r.midY, max: w - 4)
+            hit(r, s + (on ? ", 고름" : ""), role: .radioButton) { [weak self] in self?.selected = k; self?.onChange(k) }
+        }
     }
 }
 
@@ -863,25 +976,26 @@ final class DoneToast {
     /// `symbol`이 있으면 글 앞에 SF Symbol 아이콘. `underCursor`면 커서 바로 아래(큰 화면에서 맨 아래 가운데는 눈에 안 띈다)
     /// `above`: 이 자리(집중 알약)와 겹치지 않게 그 위에
     static func show(text message: String, symbol: String? = nil, underCursor: Bool = false, above: CGRect? = nil, undo: (() -> Void)? = nil) {
+        if above == nil, !message.isEmpty, MainWindow.shared.say(message, undo: undo) { return }   // 합친 창이 맨 앞이면 그 안에
         current?.orderOut(nil)
         let label = NSTextField(labelWithString: message)
-        label.font = .systemFont(ofSize: 13, weight: .semibold); label.lineBreakMode = .byTruncatingTail
+        label.font = .systemFont(ofSize: 13, weight: .medium); label.textColor = Style.ink; label.lineBreakMode = .byTruncatingTail
         label.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
         var panel: FloatingPanel?
         var views: [NSView] = [label]
         if let undo {
-            let back = ClosureButton("되돌리기") { undo(); panel?.orderOut(nil) }
-            back.bezelStyle = .inline
+            let back = PillButton("되돌리기", primary: false, size: 12) { undo(); panel?.orderOut(nil) }
+            back.layer?.cornerRadius = 13
+            back.heightAnchor.constraint(equalToConstant: 26).isActive = true
             views.append(back)
         }
-        if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) { views.insert(NSImageView(image: img), at: 0) }
+        if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) { let v = NSImageView(image: img); v.contentTintColor = Style.ink; views.insert(v, at: 0) }
         let stack = NSStackView(views: views); stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 14, bottom: 8, right: 10)
-        let size = stack.fittingSize
+        stack.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 8)
+        let size = CGSize(width: stack.fittingSize.width, height: 38)
         let p = FloatingPanel(size: size)
-        let glass = makeGlass(cornerRadius: size.height / 2, frame: CGRect(origin: .zero, size: size))
-        let root = NSView(frame: glass.frame); root.wantsLayer = true; root.layer?.cornerRadius = size.height / 2; root.layer?.masksToBounds = true
-        root.addSubview(glass); stack.frame = root.bounds; root.addSubview(stack)
+        let root = SolidView(frame: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+        stack.frame = root.bounds; root.addSubview(stack)
         p.contentView = root
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]
         let v = screen.visibleFrame
@@ -893,27 +1007,4 @@ final class DoneToast {
         panel = p; current = p
         Ticker.once("완료 토스트 닫기", duration) { _ in if current === p { p.orderOut(nil); current = nil } }
     }
-}
-
-/// 시계 그림만으로는 시간을 바꾸기 어려워서 옆에 붙이는 시·분 입력칸(↑↓·숫자 입력). 달력 쪽과 서로 맞춘다
-final class TimeField: NSDatePicker {
-    private weak var other: NSDatePicker?
-    init(syncing other: NSDatePicker) {
-        self.other = other
-        super.init(frame: .zero)
-        datePickerStyle = .textFieldAndStepper
-        datePickerElements = .hourMinute
-        dateValue = other.dateValue
-        target = self; action = #selector(mine)
-        other.target = self; other.action = #selector(theirs)
-        sizeToFit()
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    /// 시·분만 바꾸고 날짜는 달력 것을 지킨다
-    @objc private func mine() {
-        guard let other else { return }
-        let cal = Calendar.current, t = cal.dateComponents([.hour, .minute], from: dateValue)
-        other.dateValue = cal.date(bySettingHour: t.hour ?? 0, minute: t.minute ?? 0, second: 0, of: other.dateValue) ?? other.dateValue
-    }
-    @objc private func theirs() { if let other { dateValue = other.dateValue } }
 }

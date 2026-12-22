@@ -79,12 +79,7 @@ final class BriefingWindow {
         panel.keyable = true
         panel.setFrame(CGRect(x: x, y: y, width: size.width, height: size.height), display: false)
 
-        let effect = EscapableEffectView(frame: CGRect(origin: .zero, size: size))
-        effect.material = .hudWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.masksToBounds = true
+        let effect = EscapableView(frame: CGRect(origin: .zero, size: size), cornerRadius: 16)
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -93,11 +88,14 @@ final class BriefingWindow {
         stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         let h = NSTextField(labelWithString: "변환 결과")
         h.font = .systemFont(ofSize: 12, weight: .semibold)
-        h.textColor = .secondaryLabelColor
+        h.textColor = Style.ink2
         stack.addArrangedSubview(h)
         for item in items {
             stack.addArrangedSubview(Self.row(item, width: size.width - 40))
         }
+        let rest = NSView()   // 남는 높이는 빈칸이 가져간다(칸이 늘어나지 않게)
+        rest.setContentHuggingPriority(.init(1), for: .vertical)
+        stack.addArrangedSubview(rest)
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 44, width: size.width, height: size.height - 44))
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -111,15 +109,14 @@ final class BriefingWindow {
         line.boxType = .separator
         effect.addSubview(line)
         let title = NSTextField(labelWithString: "그 사이 \(items.count)건")
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.font = .systemFont(ofSize: 14, weight: .semibold); title.textColor = Style.ink
         title.frame = CGRect(x: 14, y: 13, width: 200, height: 18)
         effect.addSubview(title)
 
         panel.contentView = effect
-        let close = ClosureButton("닫기") {}
+        let close = PillButton("닫기", primary: false, size: 12) { [weak self] in self?.close() }
         close.frame = CGRect(x: size.width - 90, y: 9, width: 76, height: 26)
         effect.addSubview(close)
-        close.handler = { [weak self] in self?.close() }
         effect.onEscape = { [weak self] in self?.close() }
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(effect)
@@ -133,17 +130,23 @@ final class BriefingWindow {
         case .conversion(let date, let urls):
             let names = urls.map(\.lastPathComponent)
             let title = NSTextField(labelWithString: names.count == 1 ? names[0] : "\(names[0]) 외 \(names.count - 1)개")
-            title.font = .systemFont(ofSize: 13, weight: .semibold)
+            title.font = .systemFont(ofSize: 13, weight: .semibold); title.textColor = Style.ink
             title.lineBreakMode = .byTruncatingMiddle
             let ago = NSTextField(labelWithString: RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date()))
-            ago.font = .systemFont(ofSize: 11)
-            ago.textColor = .secondaryLabelColor
-            views += [title, ago, ClosureButton("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting(urls) }]
+            ago.font = .systemFont(ofSize: 12)
+            ago.textColor = Style.ink2
+            let show = PillButton("Finder에서 보기", primary: false, size: 12) { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+            show.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            views += [title, ago, show]
         }
         let v = NSStackView(views: views)
         v.orientation = .vertical
         v.alignment = .leading
         v.spacing = 3
+        v.edgeInsets = NSEdgeInsets(top: 9, left: 11, bottom: 9, right: 11)
+        Style.paint(v, fill: Style.group)
+        v.layer?.cornerRadius = 10
+        v.widthAnchor.constraint(equalToConstant: width).isActive = true
         return v
     }
 
@@ -156,7 +159,7 @@ final class BriefingWindow {
 }
 
 /// Esc를 받는 배경 뷰
-final class EscapableEffectView: NSVisualEffectView {
+final class EscapableView: SolidView {
     var onEscape: () -> Void = {}
     override var acceptsFirstResponder: Bool { true }
     override func cancelOperation(_ sender: Any?) { onEscape() }

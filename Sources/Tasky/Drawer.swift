@@ -142,8 +142,8 @@ final class PreviewController: NSViewController {
         caption.frame = CGRect(x: 10, y: 10, width: 260, height: 32)
         caption.autoresizingMask = [.width]
         caption.alignment = .center
-        caption.font = .systemFont(ofSize: 11)
-        caption.textColor = .secondaryLabelColor
+        caption.font = .systemFont(ofSize: 12)
+        caption.textColor = Style.ink2
         caption.maximumNumberOfLines = 2
         caption.lineBreakMode = .byTruncatingMiddle
         container.addSubview(preview)
@@ -223,24 +223,10 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     init(size: CGSize, onClose: @escaping () -> Void) {
         self.onClose = onClose
-        // 시안 A 판: 흐린 유리 + 옅은 칠(밝은 0.76 / 어두운 0.72), 모서리 14, 0.5pt 테두리 + 위쪽 안쪽 1pt 빛
-        let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: size))
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.masksToBounds = true
-        let tint = DrawerSkin(frame: effect.bounds, part: .tint)
-        tint.autoresizingMask = [.width, .height]
-        effect.addSubview(tint)
-        view = effect
+        view = SolidView(frame: CGRect(origin: .zero, size: size), cornerRadius: 14)
         super.init()
         store.refresh()
         build(size: size)
-        let edge = DrawerSkin(frame: view.bounds, part: .edge)
-        edge.autoresizingMask = [.width, .height]
-        view.addSubview(edge, positioned: .below, relativeTo: view.subviews.first { $0 is ResizeEdge })
         rebuildChips()
         if !store.folders.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) } else { showRoot(nil) }
     }
@@ -385,7 +371,7 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
         sheet.layer?.masksToBounds = true
         sheet.layer?.borderWidth = 0.5
         view.addSubview(sheet)
-        let sheetSkin = DrawerSkin(frame: sheet.bounds, part: .sheet)
+        let sheetSkin = DrawerSkin(frame: sheet.bounds)
         sheetSkin.autoresizingMask = [.width, .height]
         sheet.addSubview(sheetSkin)
 
@@ -464,7 +450,7 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
         message.frame = crumbs.frame
         message.autoresizingMask = [.width]
         message.textColor = DS.ink2
-        message.font = .systemFont(ofSize: 11.5)
+        message.font = .systemFont(ofSize: 12)
         message.lineBreakMode = .byTruncatingTail
         message.onChange = { [weak self] in self?.updateFoot() }
         view.addSubview(message)
@@ -500,7 +486,7 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
     private func showDrop(_ text: String?) {
         let dropping = text != nil
         dropIcon.isHidden = !dropping
-        message.font = .systemFont(ofSize: 11.5, weight: dropping ? NSFont.Weight(0.36) : .regular)
+        message.font = .systemFont(ofSize: 12, weight: dropping ? NSFont.Weight(0.36) : .regular)
         message.textColor = dropping ? DS.dropText : DS.ink2
         message.frame.origin.x = dropping ? 16 + 14 + 6 : 16
         if !dropping, dropMark != nil { dropMark = nil; browser.redrawCells() }
@@ -567,6 +553,7 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
     // MARK: 저장한 폴더 목록
 
     func numberOfRows(in tableView: NSTableView) -> Int { tableView === recentTable ? recent.count : store.folders.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { AccentRow() }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if tableView === recentTable { return recentCell(recent[row]) }
@@ -575,9 +562,9 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
         let cell = NSTableCellView()
         let icon = NSImageView(image: NSImage(systemSymbolName: missing ? "folder.badge.questionmark" : "folder.fill",
                                               accessibilityDescription: nil)!)
-        icon.contentTintColor = missing ? .secondaryLabelColor : .controlAccentColor
+        icon.contentTintColor = missing ? Style.ink2 : Style.accentText
         let label = NSTextField(labelWithString: f.name)
-        label.textColor = missing ? .secondaryLabelColor : .labelColor
+        label.textColor = missing ? Style.ink2 : Style.ink
         label.lineBreakMode = .byTruncatingMiddle
         let stack = NSStackView(views: [icon, label])
         stack.spacing = 6
@@ -595,7 +582,7 @@ final class DrawerController: NSObject, NSTableViewDataSource, NSTableViewDelega
         name.frame = CGRect(x: 56, y: 22, width: 420, height: 16)
         name.autoresizingMask = [.width]
         let f = RelativeDateTimeFormatter(); f.locale = Locale(identifier: "ko_KR"); f.unitsStyle = .short
-        let sub = DS.label(item.folder + " · " + f.localizedString(for: item.date, relativeTo: Date()), size: 11.5, color: DS.ink2)
+        let sub = DS.label(item.folder + " · " + f.localizedString(for: item.date, relativeTo: Date()), size: 12, color: DS.ink2)
         sub.frame = CGRect(x: 56, y: 6, width: 420, height: 14)
         sub.autoresizingMask = [.width]
         [icon, name, sub].forEach(cell.addSubview)
@@ -1094,38 +1081,16 @@ final class DrawerMessage: NSTextField {
     override var stringValue: String { didSet { onChange() } }
 }
 
-/// 서랍 판의 칠(유리 위 옅은 칠)과 테두리, 안쪽 판 바탕. 모드가 바뀌면 다시 칠한다.
+/// 서랍 안쪽 판 바탕. 모드가 바뀌면 다시 칠한다.
 final class DrawerSkin: NSView {
-    enum Part { case tint, edge, sheet }
-    private let part: Part
-    private let top = CALayer()
-    init(frame: NSRect, part: Part) {
-        self.part = part
-        super.init(frame: frame)
-        wantsLayer = true
-        if part == .edge {
-            layer?.cornerRadius = 14
-            layer?.borderWidth = 0.5
-            top.frame = CGRect(x: 14, y: frame.height - 1, width: max(0, frame.width - 28), height: 1)
-            layer?.addSublayer(top)
-        }
-    }
+    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true }
     required init?(coder: NSCoder) { fatalError() }
     override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
-    override func layout() {
-        super.layout()
-        top.frame = CGRect(x: 14, y: bounds.height - 1, width: max(0, bounds.width - 28), height: 1)
-    }
     override func updateLayer() {
-        switch part {
-        case .tint: layer?.backgroundColor = DS.glass.cgColor
-        case .edge: layer?.borderColor = DS.edge.cgColor; top.backgroundColor = DS.hi.cgColor
-        case .sheet:
-            layer?.backgroundColor = DS.sheet.cgColor
-            superview?.layer?.borderColor = DS.hair.cgColor
-        }
+        layer?.backgroundColor = DS.sheet.cgColor
+        superview?.layer?.borderColor = DS.hair.cgColor
     }
 }
 

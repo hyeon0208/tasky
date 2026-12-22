@@ -186,6 +186,7 @@ final class CaptureEditor: NSObject, NSWindowDelegate {
                           backing: .buffered, defer: false)
         super.init()
         window.title = "캡처 편집"
+        window.backgroundColor = Style.win
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.collectionBehavior = [.fullScreenAuxiliary]
@@ -199,6 +200,7 @@ final class CaptureEditor: NSObject, NSWindowDelegate {
             tools.setWidth(42, forSegment: i)
         }
         tools.trackingMode = .selectOne
+        tools.selectedSegmentBezelColor = Style.accent
         tools.selectedSegment = 0
         tools.target = self
         tools.action = #selector(toolChanged)
@@ -216,8 +218,8 @@ final class CaptureEditor: NSObject, NSWindowDelegate {
         let save = Self.button("square.and.arrow.down", "저장 (⌘S)") { [weak self] in self?.save() }
         let ocr = Self.button("text.viewfinder", "글자 복사") { [weak self] in self?.copyText() }
         let pin = Self.button("pin", "화면에 고정") { [weak self] in self?.pin() }
-        note.font = .systemFont(ofSize: 11)
-        note.textColor = .secondaryLabelColor
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = Style.ink2
         let bar = NSStackView(views: [tools, colors, undo, note, NSView(), ocr, pin, copy, save])
         bar.spacing = 8
         bar.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
@@ -328,7 +330,7 @@ final class CaptureEditor: NSObject, NSWindowDelegate {
     private static func swatch(_ c: NSColor) -> NSImage {
         NSImage(size: NSSize(width: 14, height: 14), flipped: false) { r in
             c.setFill(); NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1)).fill()
-            NSColor.separatorColor.setStroke(); NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1)).stroke()
+            Style.ctl.setStroke(); NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1)).stroke()
             return true
         }
     }

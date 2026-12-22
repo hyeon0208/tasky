@@ -228,6 +228,8 @@ final class HotKey {
         set { UserDefaults.standard.set(Int(newValue), forKey: "clipKeyMods") }
     }
 
+    static let standard: (code: UInt32, mods: UInt32) = (UInt32(kVK_ANSI_C), UInt32(cmdKey | shiftKey))
+
     /// 다시 등록. 다른 앱이 쓰고 있으면 false.
     @discardableResult
     func register() -> Bool {
@@ -331,7 +333,7 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
     /// F27 11번 C: 고정한 항목은 검색칸 아래 칩 줄로
     private let pinBar = NSStackView()
     private var scroll: NSScrollView?
-    private static let pinBarHeight: CGFloat = 34
+    private static let pinBarHeight: CGFloat = 34, hintHeight: CGFloat = 24
 
     var isOpen: Bool { panel != nil }
 
@@ -340,7 +342,7 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
     func open() {
         guard panel == nil else { return }
         previousApp = NSWorkspace.shared.frontmostApplication
-        let height = 52 + Self.rowHeight * CGFloat(Self.maxRows) + 8
+        let height = 52 + Self.rowHeight * CGFloat(Self.maxRows) + 8 + Self.hintHeight
         let p = FloatingPanel(size: CGSize(width: Self.width, height: height))
         p.keyable = true
         p.level = .popUpMenu
@@ -348,16 +350,15 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         let v = screen.visibleFrame
         p.setFrameOrigin(CGPoint(x: v.midX - Self.width / 2, y: v.maxY - v.height / 3 - height / 2))
 
-        let effect = NSVisualEffectView(frame: CGRect(x: 0, y: 0, width: Self.width, height: height))
-        effect.material = .hudWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.masksToBounds = true
+        let effect = SolidView(frame: CGRect(x: 0, y: 0, width: Self.width, height: height), cornerRadius: 16)
+        let hint = NSTextField(labelWithString: "↩ 다시 복사 · ⌘P 고정 · ⌫ 지우기")
+        hint.font = .systemFont(ofSize: 12); hint.textColor = Style.ink2
+        hint.frame = CGRect(x: 16, y: 8, width: Self.width - 32, height: 16)
+        effect.addSubview(hint)
 
         search.frame = CGRect(x: 12, y: height - 44, width: Self.width - 24, height: 32)
-        search.placeholderString = "복사한 것 검색 · ↩ 고르기 · 📌·⌘P 고정 · ⌫ 지우기"
-        search.font = .systemFont(ofSize: 15)
+        search.font = .systemFont(ofSize: 14)
+        search.placeholderAttributedString = NSAttributedString(string: "복사한 것 찾기", attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: Style.ink2])
         search.delegate = self
         search.stringValue = ""
         effect.addSubview(search)
@@ -365,7 +366,7 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         pinBar.frame = CGRect(x: 12, y: height - 48 - Self.pinBarHeight + 4, width: Self.width - 24, height: 26)
         pinBar.orientation = .horizontal; pinBar.spacing = 6
         effect.addSubview(pinBar)
-        let scroll = NSScrollView(frame: CGRect(x: 6, y: 6, width: Self.width - 12, height: height - 58))
+        let scroll = NSScrollView(frame: CGRect(x: 6, y: 6 + Self.hintHeight, width: Self.width - 12, height: height - 58 - Self.hintHeight))
         self.scroll = scroll
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -426,12 +427,10 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         table.reloadData()
         let pins = h.items.filter(\.pinned)
         pinBar.setViews(pins.prefix(6).map { item in
-            let b = ClosureButton(" 📌 " + String(item.preview.prefix(14)) + " ") { [weak self] in
+            let b = PillButton(String(item.preview.prefix(14)), primary: false, size: 12) { [weak self] in
                 ClipWatcher.shared.put(item); self?.close(restore: true)
             }
-            b.isBordered = false; b.wantsLayer = true
-            b.layer?.cornerRadius = 12; b.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-            b.font = .systemFont(ofSize: 12, weight: .semibold)
+            b.layer?.cornerRadius = 12
             b.toolTip = String(item.preview.prefix(200)) + "\n오른쪽 클릭: 고정 빼기"
             let m = NSMenu(); m.addItem(ClosureMenuItem("고정 빼기") { Self.togglePin(item.id) }); b.menu = m
             b.heightAnchor.constraint(equalToConstant: 24).isActive = true
@@ -441,7 +440,7 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         guard let scroll, let content = scroll.superview else { return }
         let top = content.bounds.height - 52 - (pins.isEmpty ? 0 : Self.pinBarHeight)
         pinBar.isHidden = pins.isEmpty
-        scroll.frame = CGRect(x: 6, y: 6, width: Self.width - 12, height: top - 6 + 6)
+        scroll.frame = CGRect(x: 6, y: 6 + Self.hintHeight, width: Self.width - 12, height: top - Self.hintHeight)
     }
 
     static func togglePin(_ id: UUID) {
@@ -517,6 +516,8 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         return img
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { AccentRow() }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let item = shown[row]
         let cell = NSView(frame: CGRect(x: 0, y: 0, width: Self.width - 30, height: Self.rowHeight))
@@ -527,16 +528,16 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         case .files: icon.image = NSImage(systemSymbolName: "doc", accessibilityDescription: "파일")
         case .image: icon.image = item.image.flatMap(Self.thumb) ?? NSImage(systemSymbolName: "photo", accessibilityDescription: "이미지")
         }
-        icon.contentTintColor = .secondaryLabelColor
+        icon.contentTintColor = Style.ink2
         cell.addSubview(icon)
         let text = NSTextField(labelWithString: (row < 9 ? "\(row + 1)  " : "   ") + String(item.preview.prefix(200)))
         text.lineBreakMode = .byTruncatingTail
-        text.font = .systemFont(ofSize: 13)
+        text.font = .systemFont(ofSize: 13, weight: .medium); text.textColor = Style.ink
         text.frame = CGRect(x: 40, y: 11, width: Self.width - 30 - 40 - 70, height: 18)
         cell.addSubview(text)
         let when = NSTextField(labelWithString: Self.relative.localizedString(for: item.date, relativeTo: Date()))
-        when.font = .systemFont(ofSize: 11)
-        when.textColor = .secondaryLabelColor
+        when.font = .systemFont(ofSize: 12)
+        when.textColor = Style.ink2
         when.alignment = .right
         when.frame = CGRect(x: Self.width - 30 - 96, y: 12, width: 62, height: 16)
         cell.addSubview(when)
@@ -544,7 +545,7 @@ final class ClipWindow: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, 
         let id = item.id
         let pin = ClosureButton("") { Self.togglePin(id) }
         pin.image = NSImage(systemSymbolName: item.pinned ? "pin.fill" : "pin", accessibilityDescription: item.pinned ? "고정 빼기" : "고정")
-        pin.isBordered = false; pin.contentTintColor = item.pinned ? .controlAccentColor : .tertiaryLabelColor
+        pin.isBordered = false; pin.contentTintColor = item.pinned ? Style.accentText : Style.ctl
         pin.toolTip = item.pinned ? "고정 빼기" : "고정"
         pin.frame = CGRect(x: Self.width - 30 - 30, y: 9, width: 24, height: 22)
         cell.addSubview(pin)

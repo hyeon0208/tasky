@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 import EventKit
 
-// F26 3단계: 한눈에 보기(칩 내용)와 오늘 카드
+// 메뉴 막대 글(칩)과 합친 창의 투데이뷰
 
 /// 칩에 보일 것: 남은 할 일 수, 다음 일정, 작업 상태 점. 순수 계산(자체 검사 대상).
 struct Glance: Equatable {
@@ -16,10 +16,10 @@ struct Glance: Equatable {
     /// F26 메뉴 막대만: "3 · 2:00 치과" (작업 점은 따로 색으로)
     var menuTitle: String { ((showsTasks ? ["\(tasks)"] : []) + (next.isEmpty ? [] : [next])).joined(separator: " · ") }
 
-    static func make(items: [TaskItem], tasksOn: Bool = false, now: Date, calendar: Calendar = .current) -> Glance {
+    static func make(items: [TaskItem], count: Int, tasksOn: Bool = false, now: Date, calendar: Calendar = .current) -> Glance {
         var g = Glance()
         g.tasksOn = tasksOn
-        g.tasks = TaskLogic.pending(items, now: now, calendar: calendar).count
+        g.tasks = count
         let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
         let from = now.addingTimeInterval(-300)
         var best: TaskItem?
@@ -35,823 +35,645 @@ struct Glance: Equatable {
     }
 }
 
-/// F34 투데이뷰 v3(design 78~83) '오늘' 칸 한 줄. 순수 계산(자체 검사 대상)
-struct TodayRow: Equatable {
-    enum Kind: Equatable { case task, event }
-    var id: String
-    /// 시각 칸: "18:30" · 시각 없는 오늘 할 일 "오늘" · 하루 종일 일정 "종일"
-    var time: String
-    var kind: Kind
-    var title: String
-    var category = ""
-    /// 오른쪽 작은 글: 일정 "10분 뒤"·"지금", 시각 있는 할 일 "마감"
-    var note = ""
-}
-
 enum TodayList {
-    /// 오늘 칸: 작업 중이 아닌 오늘 할 일·오늘 일정. 시각 없는 것이 맨 위, 그다음 시각순.
-    /// `nowIndex` = "지금" 선이 들어갈 자리(그 앞은 지난 것). 어제까지 못 끝낸 할 일은 `overdue`로 따로.
-    static func make(items: [TaskItem], category: (String?) -> String?, now: Date, calendar: Calendar = .current) -> (rows: [TodayRow], nowIndex: Int) {
-        let start = calendar.startOfDay(for: now), end = calendar.date(byAdding: .day, value: 1, to: start)!
-        let f = DateFormatter(); f.calendar = calendar; f.timeZone = calendar.timeZone; f.dateFormat = "H:mm"
-        let today = items.filter { i in
-            guard let d = i.date, !i.done, !i.working, d < end else { return false }
-            return i.isEvent ? d >= start || (!i.hasTime && d >= start) : d >= start
+    /// 입력 한 줄의 칩 글: "할 일 · 오후 3시까지" · "일정 · 오늘 오후 5시" · "오늘 할 일"
+    static func chip(_ r: QuickParse.Result, _ kind: EntryKind, stack: String?, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let f = DateFormatter(); f.calendar = calendar; f.timeZone = calendar.timeZone; f.locale = Locale(identifier: "ko_KR")
+        var when = "", day = ""
+        if let d = r.date {
+            day = calendar.isDate(d, inSameDayAs: now) ? "오늘" : calendar.isDate(d, inSameDayAs: now.addingTimeInterval(86400)) ? "내일" : { f.dateFormat = "M월 d일"; return f.string(from: d) }()
+            if r.hasTime { f.dateFormat = calendar.component(.minute, from: d) == 0 ? "a h시" : "a h시 m분"; when = f.string(from: d) }
         }
-        let untimed = today.filter { !$0.hasTime }.sorted { a, b in a.isEvent != b.isEvent ? !a.isEvent : a.title < b.title }
-        let timed = today.filter(\.hasTime).sorted { $0.date! < $1.date! }
-        func row(_ i: TaskItem) -> TodayRow {
-            var r = TodayRow(id: i.id, time: i.hasTime ? f.string(from: i.date!) : (i.isEvent ? "종일" : "오늘"),
-                             kind: i.isEvent ? .event : .task, title: i.title, category: i.isEvent ? "" : category(i.listID) ?? "")
-            if i.hasTime, let d = i.date {
-                if i.isEvent {
-                    let m = Int((d.timeIntervalSince(now) / 60).rounded(.up))
-                    r.note = m > 60 ? "" : m > 0 ? "\(PillInfo.lead(m)) 뒤" : m > -2 ? "지금" : ""
-                } else { r.note = "마감" }
-            }
-            return r
-        }
-        let rows = untimed.map(row) + timed.map(row)
-        let past = timed.filter { $0.date! < now.addingTimeInterval(-120) }.count
-        return (rows, untimed.count + past)
-    }
-
-    /// 어제까지 못 끝낸 할 일(날짜가 오늘 전, 작업 중 아님) — 빈 상태의 "가져오기"
-    static func overdue(_ items: [TaskItem], now: Date, calendar: Calendar = .current) -> [TaskItem] {
-        let start = calendar.startOfDay(for: now)
-        return items.filter { !$0.isEvent && !$0.done && !$0.working && ($0.date ?? .distantFuture) < start }
-            .sorted { $0.date! > $1.date! }   // 자리가 모자라면 최근 것부터 가져온다
-    }
-
-    /// 입력 한 줄의 칩 글: "할 일 · 마감 12/5 15:00" · "일정 · 12/5 15:00" · "생활 · 큐"
-    static func chip(_ r: QuickParse.Result, _ kind: EntryKind, queueCategory: String?, calendar: Calendar = .current) -> String {
-        let f = DateFormatter(); f.calendar = calendar; f.timeZone = calendar.timeZone; f.dateFormat = r.hasTime ? "M/d H:mm" : "M/d"
-        let when = r.date.map { f.string(from: $0) } ?? ""
         switch kind {
-        case .deadline: return "할 일 · 마감 \(when)"
-        case .event: return "일정 · \(when)"
+        case .deadline: return "할 일 · " + [day == "오늘" && r.hasTime ? "" : day, when].filter { !$0.isEmpty }.joined(separator: " ") + "까지"
+        case .event: return "일정 · " + [day, when].filter { !$0.isEmpty }.joined(separator: " ")
         case .today: return "오늘 할 일"
-        case .queue: return (queueCategory ?? "할 일") + " · 보드"
+        case .queue: return "쌓아 둘 일" + (stack.map { " · " + $0 } ?? "")
         }
+    }
+
+    /// 줄 오른쪽 글: 지난 날짜 '어제부터', 마감 '마감'·'지남', 한 시간 안 일정 '10분 뒤'
+    static func note(_ i: TaskItem, now: Date, calendar: Calendar = .current) -> (text: String, late: Bool, soon: Bool) {
+        if let s = TodayTasks.sinceText(i, now: now, calendar: calendar) { return (s, false, false) }
+        guard i.hasTime, let d = i.date, calendar.isDate(d, inSameDayAs: now) else { return ("", false, false) }
+        if !i.isEvent { return d < now ? ("지남", true, false) : ("마감", false, false) }
+        let m = Int((d.timeIntervalSince(now) / 60).rounded(.up))
+        return m > 60 || m <= -2 ? ("", false, false) : (m > 0 ? "\(PillInfo.lead(m)) 뒤" : "지금", false, true)
     }
 }
 
-/// 투데이뷰(design 78~83, 옛 이름 오늘 카드): 머리줄(날짜·끝낸 일·새 할 일 배지) / 작업 중 줄(⌘1~N 완료) / 오늘 시간순("지금" 선) / 입력 한 칸(여러 줄, 줄 끝 분류 칩).
-/// 상태: 적는 중 · 새 할 일 · 빈 상태 · 다 끝냄 · 권한 없음. 입력칸은 열려 있는 동안 그대로 두고 위 칸만 다시 만든다(한글 조합이 끊기지 않게).
-final class TodayCard: NSObject {
-    static let shared = TodayCard()
-    private var panel: FloatingPanel?
-    private var monitors: [Any] = []
-    private let entry = EntryBox()
-    private var stack = NSStackView()
-    /// 지금 펫 몸 위치(펫을 옮기면 카드도 자식 창으로 따라가고, 다시 그릴 때 이 값으로 자리를 잡는다)
-    private var anchor: () -> CGRect = { .zero }
-    private var visible: CGRect = .zero
-    /// 꺼내 둔 곰: 아래에(메뉴 막대와 겹치지 않게). 붙은 알약: 화면 안쪽 방향
-    private var below = false
-    private var problem: String?
-    /// '새 할 일' 배지를 눌러 펼쳤는지
-    private var triageOpen = false
-    var onOpenSettings: () -> Void = {}
-    /// 다 끝냄 상태에 보일 캐릭터 그림(여는 펫이 정한다)
-    var mascot: NSImage?
-    var isOpen: Bool { panel != nil }
-    static let width: CGFloat = 400
-    static let inner: CGFloat = width - 32
+/// 합친 창이 그리는 내용 한 벌(할 일을 읽을 때마다 새로)
+struct TaskSnapshot {
+    var access = TaskStore.Access.ok
+    var loading = false
+    var now = Date()
+    var cats: [BoardCategory] = []
+    var today = TodayTasks()
+    /// cats와 같은 순서의 '쌓아 둔 일'
+    var stacks: [[TaskItem]] = []
+    var newItems: [TaskItem] = []
+    var done = 0
+    /// 업데이트 뒤 옮긴 '작업 중' 할 일 수(안내를 확인하면 0)
+    var moved = 0
+    var missing: [String] = []
+    var later: [LaterItem] = []
+    var canStack: Bool { !cats.isEmpty }
+    var stackHome: BoardCategory? { cats.first { $0.name == "아이디어" } ?? cats.first }
 
-    func toggle(near anchor: @escaping () -> CGRect, in v: CGRect, below: Bool, parent: NSWindow?) {
-        isOpen ? close() : open(near: anchor, in: v, below: below, parent: parent)
-    }
-    var onClose: () -> Void = {}
+    func cat(_ i: TaskItem) -> BoardCategory? { i.isEvent ? nil : cats.first { $0.id == i.listID } }
 
-    /// F34: 자리마다 여는 자리를 정하는 계산(nil이면 예전 규칙)
-    private var placer: ((CGSize) -> CGRect?)?
-
-    func open(near anchor: @escaping () -> CGRect, in v: CGRect, below: Bool, parent: NSWindow?,
-              placer: ((CGSize) -> CGRect?)? = nil) {
-        close()
-        self.placer = placer
-        self.anchor = anchor; visible = v; self.below = below; problem = nil; triageOpen = false
-        let p = FloatingPanel(size: CGSize(width: Self.width, height: 200))
-        p.appearance = Theme.current.appearance   // F34: 어두운·밝은 테마
-        p.keyable = true   // 입력칸을 누르면 바로 칠 수 있게(앱을 앞으로 가져오지는 않음)
-        p.hasShadow = true
-        panel = p
-        entry.text = ""
-        entry.onChange = { [weak self] wasEmpty in
-            guard let self else { return }
-            if wasEmpty != self.entry.isEmpty { self.rebuild() } else { self.relayout() }
-        }
-        entry.onSubmit = { [weak self] in self?.submit() }
-        rebuild()
-        p.orderFrontRegardless()   // 열기만 해서는 키 창이 되지 않는다(다른 앱에서 치던 글을 가로채지 않게). ⌘1~N은 단축키로
-        parent?.addChildWindow(p, ordered: .above)   // 펫을 들고 옮기면 같이 움직인다
-        monitors = [
-            NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.close() },
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                guard let self, e.window === self.panel else { return e }
-                if e.keyCode == 53 {   // Esc: 적던 글이 있으면 비우기, 없으면 닫기
-                    if !self.entry.isEmpty { self.entry.text = ""; self.rebuild() } else { self.close() }
-                    return nil
-                }
-                return e
-            },
-        ].compactMap { $0 }
-        setDoneKeys(true)
-        TaskStore.shared.reload()
-        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: TaskStore.changedNote, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.changedNote, object: nil)
-    }
-
-    func close() {
-        defer { if panel == nil, closing { closing = false; onClose(); onClose = {} } }
-        closing = panel != nil
-        monitors.forEach(NSEvent.removeMonitor); monitors = []
-        if panel != nil { setDoneKeys(false) }
-        NotificationCenter.default.removeObserver(self, name: TaskStore.changedNote, object: nil)
-        NotificationCenter.default.removeObserver(self, name: Theme.changedNote, object: nil)
-        panel?.orderOut(nil); panel = nil
-    }
-
-    /// 열려 있는 동안만 ⌘1~8 = 작업 중 N번째 끝내기(권한 없는 Carbon 단축키, 닫으면 바로 푼다. 알약 펼침과 같은 방식)
-    private func setDoneKeys(_ on: Bool) {
-        for k in 0..<TaskQueue.limit { HotKey.shared.remove(id: 320 + UInt32(k)) }
-        guard on else { return }
-        let codes = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8]
-        for k in 0..<codes.count {
-            _ = HotKey.shared.add(id: 320 + UInt32(k), keyCode: UInt32(codes[k]), modifiers: UInt32(cmdKey)) {
-                let w = TaskStore.shared.working
-                if k < w.count { TaskStore.shared.complete(w[k]) } else { NSSound.beep() }
-            }
-        }
-    }
-
-    /// F34 할 일 적기: 열린 카드의 입력에 바로 커서(키 창이 되지만 앱을 앞으로 가져오지는 않음)
-    func focusInput() {
-        guard let panel, entry.isEnabled else { return }
-        panel.makeKey()
-        panel.makeFirstResponder(entry.textView)
-    }
-
-    /// 누르는 중에 줄을 새로 만들면 그 클릭이 사라진다. 손을 뗀 뒤에 다시 그린다
-    @objc private func changed() {
-        guard panel != nil else { return }
-        if waitingUp { return }
-        guard NSEvent.pressedMouseButtons & 1 != 0 else { rebuild(); return }
-        waitingUp = true
-        rebuildAfterUp()
-    }
-    private var waitingUp = false
-    private func rebuildAfterUp() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self else { return }
-            if NSEvent.pressedMouseButtons & 1 != 0 { self.rebuildAfterUp(); return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {   // 손 뗌이 줄에 먼저 닿게
-                self.waitingUp = false
-                if self.panel != nil { self.rebuild() }
-            }
-        }
-    }
-    @objc private func themeChanged() {
-        guard let panel else { return }
-        panel.appearance = Theme.current.appearance
-        glass?.theme = .current
-        rebuild()
-    }
-
-    // MARK: 그리기
-
-    private func rebuild() {
-        guard let p = panel else { return }
-        let now = Date()
+    static func load() -> TaskSnapshot {
+        if let s = TaskSample.shared { return s }
         let store = TaskStore.shared
-        store.syncWorkingSince(now: now)
-        var top: [NSView] = []
-        let typing = !entry.isEmpty
-
-        // 머리줄
-        let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR"); f.dateFormat = "M월 d일 E"
-        let sample = Self.sample(now: now)   // 개발 확인용(TASKY_SAMPLE_TODAY=1)
-        let items = sample?.items ?? store.items
-        let doneCount = sample?.done ?? TaskLogic.doneToday(store.doneItems, now: now).count
-        let access = sample == nil ? store.reminderAccess : .ok
-        let newItems = sample?.new ?? (access == .ok && !store.categoryIDs.isEmpty ? store.newItems : [])
-        let head = CardHeader(date: f.string(from: now), done: access == .ok ? doneCount : nil, badge: newItems.isEmpty ? nil : newItems.count) { [weak self] in
-            guard let self else { return }
-            self.triageOpen.toggle(); self.rebuild()
-        }
-        top.append(head)
-
-        // 권한 없음·꺼짐(83)
-        if !TaskStore.anyOn, sample == nil {
-            top.append(NoticeBox(title: "할 일·일정이 꺼져 있어요", body: "설정에서 켜면 미리 알림·캘린더를 바로 불러와요.",
-                                 buttons: [("설정 열기", true, { [weak self] in self?.close(); self?.onOpenSettings() })]))
-            entry.isEnabled = false; entry.placeholder = "켜면 적을 수 있어요"
-            return finish(p, top, hint: nil)
-        }
-        if sample == nil, TaskStore.remindersOn, access == .denied || access == .notAsked {
-            let ask: (String, Bool, () -> Void) = access == .notAsked
-                ? ("권한 허용", true, { [weak self] in TaskStore.shared.setEnabled(.reminder, true) { self?.rebuild() } })
-                : ("시스템 설정 열기", true, { TaskStore.openPermission(.reminder) })
-            top.append(NoticeBox(title: "미리 알림에 접근할 수 없어요", body: "권한을 켜면 할 일을 바로 불러옵니다.",
-                                 buttons: [ask, ("다시 시도", false, { [weak self] in TaskStore.shared.start(); self?.rebuild() })]))
-            entry.isEnabled = false; entry.placeholder = "권한을 켜면 적을 수 있어요"
-            return finish(p, top, hint: nil)
-        }
-        entry.isEnabled = true
-        entry.placeholder = "오늘 할 일 적기… \"3시까지\"는 마감, \"3시\"는 일정"
-
-        // 새 할 일(80): 배지를 누르면 맨 위에 펼침
-        if triageOpen, !newItems.isEmpty, !typing {
-            top.append(SectionHead("아이폰·Siri로 추가됨 · 카테고리를 골라 주세요", ""))
-            let cats = store.categories
-            let pick = cats.first { $0.title == "아이디어" } ?? cats.first
-            for item in newItems.prefix(6) {
-                top.append(TriageRow(item: item, recommended: pick, all: cats, width: Self.inner))
-            }
-        }
-
-        // 작업 중
-        let working = items.filter(\.working)
-        let since = sample.map { s in Dictionary(uniqueKeysWithValues: working.enumerated().map { ($1.id, now.addingTimeInterval(Double(-25 - $0 * 40) * 60)) }) } ?? store.workingSince
-        let overdue = TodayList.overdue(items, now: now)
-        top.append(SectionHead("작업 중 \(working.count)", working.isEmpty ? "" : working.count == 1 ? "⌘1 완료" : "⌘1~\(min(working.count, 9)) 완료"))
-        for (k, w) in working.prefix(TaskQueue.limit).enumerated() {
-            var r = TodayRow(id: w.id, time: PillInfo.elapsed(since[w.id], now: now), kind: .task, title: w.title, category: (sample == nil ? store.categoryName(w.listID) : w.listID) ?? "")
-            r.note = "⌘\(k + 1)"
-            top.append(TaskRowView(r, item: w, working: true, width: Self.inner))
-        }
-        if !overdue.isEmpty {   // 81: 어제 못 끝낸 일 가져오기 = 작업 중으로
-            top.append(ActionLine(text: "어제 못 끝낸 일 \(overdue.count)개 있어요", button: "가져오기", width: Self.inner) {
-                var err: String?
-                for i in overdue where err == nil { err = TaskStore.shared.setWorking(i, true) }
-                if let err { TodayCard.shared.problem = err; NSSound.beep(); TodayCard.shared.rebuild() }
-            })
-        } else if working.isEmpty, !typing {
-            top.append(ActionLine(text: "작업 중인 일이 없어요. 오늘 할 일을 오른쪽 클릭해 꺼내요", button: nil, width: Self.inner, action: {}))
-        }
-
-        // 다 끝냄(82)
-        let list = TodayList.make(items: items, category: { sample == nil ? store.categoryName($0) : $0 }, now: now)
-        let tasksLeft = list.rows.contains { $0.kind == .task }
-        if !typing, working.isEmpty, overdue.isEmpty, !tasksLeft, doneCount > 0 {
-            top.removeLast()   // "작업 중인 일이 없어요" 대신
-            top.append(DoneBanner(image: mascot ?? Bundle.module.image(forResource: "bear-happy"), title: "오늘 할 일을 다 끝냈어요", sub: "끝낸 일 \(doneCount)", width: Self.inner))
-        }
-
-        // 오늘 시간순(적는 동안은 접음)
-        if !typing {
-            top.append(SectionHead("오늘", "시간순"))
-            if list.rows.isEmpty {
-                top.append(ActionLine(text: TaskStore.eventsOn ? "오늘 남은 일정·할 일이 없어요" : "오늘 할 일이 없어요", button: nil, width: Self.inner, action: {}))
-            }
-            let tf = DateFormatter(); tf.dateFormat = "H:mm"
-            for (k, r) in list.rows.enumerated() {
-                if k == list.nowIndex { top.append(NowLine(time: tf.string(from: now), width: Self.inner)) }
-                guard let item = items.first(where: { $0.id == r.id }) else { continue }
-                top.append(TaskRowView(r, item: item, working: false, width: Self.inner))
-            }
-            if list.nowIndex >= list.rows.count, !list.rows.isEmpty { top.append(NowLine(time: tf.string(from: now), width: Self.inner)) }
-        }
-        finish(p, top, hint: typing ? ("Tab = 오늘 ↔ 보드 · 할 일 ↔ 일정", "⌘↩ 넣기 · Esc 비우기") : nil)
-    }
-
-    /// 개발 확인용 예시(디자인 78과 같은 내용). `TASKY_SAMPLE_TODAY=1`일 때만, 실제 미리 알림은 읽거나 쓰지 않는다
-    private static func sample(now: Date) -> (items: [TaskItem], new: [TaskItem], done: Int)? {
-        guard let mode = ProcessInfo.processInfo.environment["TASKY_SAMPLE_TODAY"] else { return nil }
-        let day = Calendar.current.startOfDay(for: now)
-        func t(_ id: String, _ list: String?, h: Double? = nil, timed: Bool = true, w: Bool = false) -> TaskItem {
-            TaskItem(id: id, title: id, date: h.map { day.addingTimeInterval($0 * 3600) }, hasTime: timed, isEvent: false, listID: list, working: w)
-        }
-        func e(_ id: String, _ m: Double) -> TaskItem { TaskItem(id: id, title: id, date: now.addingTimeInterval(m * 60), hasTime: true, isEvent: true) }
-        if mode == "done" { return ([e("디자인 리뷰", 10)], [], 6) }
-        if mode == "empty" { return ([e("디자인 리뷰", 10), t("어제 보고서", "일", h: -10), t("어제 메일", "일", h: -20)], [], 0) }
-        let working = [t("디자인 시안 정리", "개발", w: true), t("견적서 작성", "일", w: true), t("SwiftUI 강의 3강", "공부", w: true),
-                       t("블로그 글 초안", "개발", w: true), t("이사 업체 알아보기", "생활", w: true)]
-        let today = [t("은행 들르기", "생활", h: 0, timed: false), e("아침 회의", -300), e("디자인 리뷰", 10), t("회고 메모 보내기", "일", h: 20), e("운동", 160)]
-        return (working + today, mode == "new" ? [t("우유 사기", nil), t("견적서 회신", nil)] : [], 3)
-    }
-
-    private func finish(_ p: FloatingPanel, _ top: [NSView], hint: (String, String)?) {
-        if p.contentView !== root { buildRoot(in: p) }
-        topStack.setViews(top, in: .leading)
-        entry.queueCategory = { () -> String? in
-            let cats = TaskStore.shared.categories
-            return (cats.first { $0.title == "아이디어" } ?? cats.first)?.title
-        }()
-        entry.refresh()
-        var bottom: [NSView] = []
-        if let hint { bottom.append(SectionHead(hint.0, hint.1)) }
-        if let problem {
-            let l = NSTextField(wrappingLabelWithString: problem)
-            l.font = .systemFont(ofSize: 12); l.textColor = .systemRed; l.preferredMaxLayoutWidth = Self.inner
-            bottom.append(l)
-        }
-        bottomStack.setViews(bottom, in: .leading)
-        bottomStack.isHidden = bottom.isEmpty
-        relayout()
-    }
-
-    private func relayout() {
-        guard let p = panel else { return }
-        let size = CGSize(width: Self.width, height: ceil(stack.fittingSize.height))
-        p.setFrame(place(size), display: true)
-    }
-
-    private let root = NSView()
-    private var glass: LiquidGlassView?
-    private let topStack = NSStackView(), bottomStack = NSStackView()
-
-    /// 창마다 한 번: 유리 배경 + [위 칸, 입력, 아래 줄]
-    private func buildRoot(in p: FloatingPanel) {
-        root.subviews.forEach { $0.removeFromSuperview() }
-        root.frame = CGRect(origin: .zero, size: p.frame.size)
-        for s in [topStack, bottomStack] { s.orientation = .vertical; s.alignment = .leading; s.spacing = 2 }
-        bottomStack.spacing = 6
-        stack = NSStackView(views: [topStack, entry, bottomStack])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        let g = LiquidGlassView(frame: root.bounds, cornerRadius: 26, theme: .current)
-        g.autoresizingMask = [.width, .height]
-        glass = g
-        stack.autoresizingMask = [.width, .height]
-        stack.frame = root.bounds
-        root.addSubview(g)
-        root.addSubview(stack)
-        p.contentView = root
-    }
-
-    /// 펫 옆(화면 안쪽 방향), 화면 밖으로 나가지 않게
-    private var closing = false
-
-    private func place(_ size: CGSize) -> CGRect {
-        if let r = placer?(size) { return r }
-        let near = anchor()
-        let v = visible, shown = near.intersection(v).isNull ? near : near.intersection(v)
-        if below {   // 몸 아래 가운데, 아래 자리가 모자라면 위로
-            let x = min(max(shown.midX - size.width / 2, v.minX + 8), v.maxX - size.width - 8)
-            var y = shown.minY - size.height - 12
-            if y < v.minY + 8 { y = min(shown.maxY + 12, v.maxY - size.height - 8) }
-            return CGRect(origin: CGPoint(x: x, y: y), size: size)
-        }
-        var x = shown.midX > v.midX ? shown.minX - size.width - 10 : shown.maxX + 10
-        x = min(max(x, v.minX + 8), v.maxX - size.width - 8)
-        var y = shown.midY - size.height / 2
-        if shown.maxY > v.maxY - 60 { y = shown.minY - size.height - 8; x = min(max(shown.midX - size.width / 2, v.minX + 8), v.maxX - size.width - 8) }
-        y = min(max(y, v.minY + 8), v.maxY - size.height - 8)
-        return CGRect(origin: CGPoint(x: x, y: y), size: size)
-    }
-
-    /// ⌘↩: 줄마다 하나씩 넣는다. 실패한 줄은 남겨 둔다
-    private func submit() {
-        guard panel != nil else { return }
-        let store = TaskStore.shared
-        let cats = store.categories
-        let queueList = cats.first { $0.title == "아이디어" } ?? cats.first
-        var failed: [String] = []
-        problem = nil
-        for line in entry.lines {
-            let (r, kind) = entry.parsed(line)
-            let err: String?
-            switch kind {
-            case .event: err = store.add(title: r.title, date: r.date, hasTime: r.hasTime, asEvent: store.canAddEvent)
-            case .deadline: err = store.add(title: r.title, date: r.date, hasTime: r.hasTime, asEvent: false)
-            case .today: err = store.add(title: r.title, date: Calendar.current.startOfDay(for: Date()), hasTime: false, asEvent: false)
-            case .queue: err = store.add(title: r.title, date: nil, hasTime: false, asEvent: false, list: queueList)
-            }
-            if let err { failed.append(line); problem = problem ?? err }
-        }
-        if !failed.isEmpty { NSSound.beep() }
-        entry.text = failed.joined(separator: "\n")
-        rebuild()
-        panel?.makeFirstResponder(entry.textView)
+        var d = TaskSnapshot()
+        d.later = LaterStore.shared.items
+        d.access = store.reminderAccess
+        if d.access == .off, TaskStore.eventsOn { d.access = .ok }   // 일정만 켠 경우: 일정은 보여 준다
+        guard d.access == .ok else { return d }
+        d.loading = !store.loaded
+        d.cats = store.categories.map { BoardCategory(id: $0.calendarIdentifier, name: $0.title, color: $0.color ?? .systemGray) }
+        d.today = store.today
+        d.stacks = d.cats.map { TaskQueue.stack(store.items, category: $0.id, order: store.order(of: $0.id), now: d.now) }
+        d.newItems = d.cats.isEmpty ? [] : store.newItems
+        d.done = TaskLogic.doneToday(store.doneItems, now: d.now).count
+        d.moved = store.movedCount
+        d.missing = store.missingDefaultCategories
+        return d
     }
 }
 
-// MARK: - 투데이뷰 조각
-
-private enum Ink {
-    static var main: NSColor { Theme.current.ink }
-    static var muted: NSColor { Theme.current.ink.withAlphaComponent(0.6) }
-    static var faint: NSColor { Theme.current.ink.withAlphaComponent(0.1) }
-    static var raised: NSColor { Theme.current == .dark ? NSColor(white: 1, alpha: 0.10) : NSColor(white: 1, alpha: 0.38) }
-    static let event = NSColor(srgbRed: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0, alpha: 1)
-    static let now = NSColor(srgbRed: 0xEF / 255.0, green: 0x44 / 255.0, blue: 0x44 / 255.0, alpha: 1)
-    static func text(_ s: String, _ size: CGFloat, _ color: NSColor, _ weight: NSFont.Weight = .regular, mono: Bool = false) -> NSAttributedString {
-        let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
-        let font: NSFont = mono ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
-        return NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p])
+/// 개발 확인용 예시(시안과 같은 내용). TASKY_SAMPLE=base|moved|new|done|empty|deny|load|nocat. 실제 미리 알림은 읽거나 쓰지 않는다
+enum TaskSample {
+    static let shared = ProcessInfo.processInfo.environment["TASKY_SAMPLE"].map { make($0) }
+    static func make(_ mode: String) -> TaskSnapshot {
+        let cal = Calendar.current, day = cal.startOfDay(for: Date()), now = day.addingTimeInterval(13 * 3600 + 50 * 60)
+        var d = TaskSnapshot(); d.now = now
+        if mode == "deny" { d.access = .denied; return d }
+        d.missing = TaskQueue.defaultCategories
+        if mode == "nocat" { return d }
+        d.cats = [("일", 0x3B82F6), ("개발/프로젝트", 0xA855F7), ("공부", 0x06B6D4), ("생활", 0x22C55E), ("아이디어", 0x94A3B8)].map { BoardCategory(id: $0.0, name: $0.0, color: Style.rgb($0.1)) }
+        func t(_ n: String, _ c: String?, _ p: TaskPriority = .normal, day off: Int? = nil, h: Double? = nil) -> TaskItem {
+            TaskItem(id: n, title: n, date: off.map { cal.date(byAdding: .day, value: $0, to: day)!.addingTimeInterval((h ?? 0) * 3600) }, hasTime: h != nil, isEvent: false, listID: c, priority: p)
+        }
+        func e(_ n: String, _ h: Double) -> TaskItem { TaskItem(id: n, title: n, date: day.addingTimeInterval(h * 3600), hasTime: true, isEvent: true) }
+        var items = [e("아침 회의", 9), e("디자인 리뷰", 14), e("운동", 19.5),
+                     t("거래처 회신", "일", .high), t("월간 보고서", "일"), t("독 빼꼼 목업 다듬기", "개발/프로젝트", .high), t("리팩터링 메모", "개발/프로젝트"), t("다크 모드 실험", "개발/프로젝트", .low),
+                     t("영어 단어 30개", "공부"), t("세금 신고 서류 모으기", "생활", .high, day: 6), t("우유 사기", "생활"), t("책장 정리", "생활", .low), t("캐릭터 날씨 반응", "아이디어"), t("명령어 팔레트", "아이디어")]
+        let todo = [t("디자인 시안 정리", "개발/프로젝트", .high, day: 0), t("견적서 작성", "일", .high, day: 0), t("월말 정산 자료", "일", .high, day: -1, h: 18), t("SwiftUI 강의 3강", "공부", day: 0),
+                    t("블로그 글 초안", "개발/프로젝트", day: -4), t("이사 업체 알아보기", "생활", day: 0), t("은행 들르기", "생활", .low, day: 0), t("회고 메모 보내기", "일", day: 0, h: 18), t("택배 반품 접수", "생활", day: 0, h: 11),
+                    t("겨울 옷 정리", "생활", .low, day: -12), t("옛 사진 백업", "생활", .low, day: -20)]
+        if mode != "done", mode != "empty" { items += todo }
+        d.today = .make(items: items, order: [], categories: d.cats.map(\.id), now: now)
+        d.stacks = d.cats.map { TaskQueue.stack(items, category: $0.id, order: [], now: now) }
+        d.done = mode == "empty" ? 0 : 3
+        d.loading = mode == "load"
+        if mode == "moved" { d.moved = 5 }
+        if mode == "new" { d.newItems = [t("우유 사기", nil), t("견적서 회신", nil)] }
+        return d
     }
 }
 
-/// 고정 크기로 직접 그리는 조각
-private class Piece: NSView {
-    init(width: CGFloat, height: CGFloat) {
-        super.init(frame: CGRect(x: 0, y: 0, width: width, height: height))
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: width).isActive = true
-        heightAnchor.constraint(equalToConstant: height).isActive = true
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { false }
-}
+// MARK: - 두 탭이 같이 쓰는 그리기·끌기
 
-private final class CardHeader: Piece {
-    let date: String, done: Int?, badge: Int?, onBadge: () -> Void
-    private var badgeRect = CGRect.null
-    init(date: String, done: Int?, badge: Int?, onBadge: @escaping () -> Void) {
-        self.date = date; self.done = done; self.badge = badge; self.onBadge = onBadge
-        super.init(width: TodayCard.inner, height: 26)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        let t = Ink.text("오늘", 15, Ink.main, .bold), ts = t.size()
-        t.draw(at: CGPoint(x: 4, y: (bounds.height - ts.height) / 2))
-        let d = Ink.text(date, 13, Ink.muted), ds = d.size()
-        d.draw(at: CGPoint(x: 4 + ts.width + 8, y: (bounds.height - ds.height) / 2))
-        var x = bounds.maxX - 4
-        if let done {
-            let s = Ink.text("끝낸 일 \(done)", 13, Ink.muted), sz = s.size()
-            x -= sz.width
-            s.draw(at: CGPoint(x: x, y: (bounds.height - sz.height) / 2))
-            x -= 10
-        }
-        if let badge {   // "새 할 일 N" 검은 알약(밝은 테마) / 흰 알약(어두운 테마)
-            let fg: NSColor = Theme.current == .dark ? .black : .white
-            let s = Ink.text("새 할 일 \(badge)", 11, fg, .bold), sz = s.size()
-            badgeRect = CGRect(x: x - sz.width - 16, y: (bounds.height - 20) / 2, width: sz.width + 16, height: 20)
-            Ink.main.setFill()
-            NSBezierPath(roundedRect: badgeRect, xRadius: 10, yRadius: 10).fill()
-            s.draw(at: CGPoint(x: badgeRect.minX + 8, y: badgeRect.midY - sz.height / 2))
-        }
-    }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        if badgeRect.contains(convert(event.locationInWindow, from: nil)) { onBadge() }
-    }
-    override func resetCursorRects() { if !badgeRect.isNull { addCursorRect(badgeRect, cursor: .pointingHand) } }
-}
+class TaskCanvas: Canvas {
+    var data = TaskSnapshot() { didSet { rebuild() } }
+    var onOpenSettings: () -> Void = {}, onResize: () -> Void = {}
+    var minHeight: CGFloat = 0
 
-private final class SectionHead: Piece {
-    let left: String, right: String
-    init(_ left: String, _ right: String) {
-        self.left = left; self.right = right
-        super.init(width: TodayCard.inner, height: 24)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        let l = Ink.text(left, 11, Ink.muted), r = Ink.text(right, 11, Ink.muted)
-        l.draw(in: CGRect(x: 6, y: 2, width: bounds.width - r.size().width - 20, height: 16))
-        r.draw(at: CGPoint(x: bounds.maxX - 6 - r.size().width, y: 2))
-    }
-}
+    /// 끌어 놓을 수 있는 칸
+    struct Zone { var rect: CGRect; var target: TaskDrop.Target; var sideways: Bool; var cells: [(rect: CGRect, item: TaskItem)]; var all: [TaskItem]; var filter: TaskPriority? }
+    var zones: [Zone] = []
+    /// 끌 수 있는 줄
+    var grabs: [(rect: CGRect, item: TaskItem)] = []
+    private var press: (item: TaskItem, at: CGPoint)?
+    private var dragAt: CGPoint?
+    var dragging: TaskItem? { dragAt == nil ? nil : press?.item }
+    /// 네모를 막 누른 줄(0.38초 뒤 끝냄)
+    private var checked: Set<String> = []
 
-/// "18:20 지금" 빨간 선
-private final class NowLine: Piece {
-    let time: String
-    init(time: String, width: CGFloat) { self.time = time; super.init(width: width, height: 16) }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        let s = Ink.text("\(time) 지금", 11, Ink.now, .semibold), sz = s.size()
-        s.draw(at: CGPoint(x: 8, y: (bounds.height - sz.height) / 2))
-        Ink.now.setFill()
-        NSBezierPath(roundedRect: CGRect(x: 8 + sz.width + 6, y: bounds.midY - 0.75, width: bounds.width - sz.width - 22, height: 1.5), xRadius: 0.75, yRadius: 0.75).fill()
-    }
-}
+    func rebuild() { checked = []; needsDisplay = true }
+    func contentHeight(width: CGFloat) -> CGFloat { 0 }
+    override func draw(_ dirtyRect: NSRect) { zones = []; grabs = []; super.draw(dirtyRect); paintDrag() }
 
-/// 할 일·일정 한 줄: 시각 칸 + 표시(네모 = 할 일, 주황 원 = 일정) + 제목 + 카테고리 + 오른쪽 글.
-/// 네모를 누르면 완료, 일정을 누르면 고치기, 커서를 올리면 휴지통, 오른쪽 클릭 = 작업 중 꺼내기·내려놓기·지우기
-private final class TaskRowView: Piece {
-    let row: TodayRow, item: TaskItem, working: Bool
-    private var hover = false, checked = false, onTrash = false
-    private var canEdit: Bool { item.ref?.calendar.allowsContentModifications == true }
-    init(_ row: TodayRow, item: TaskItem, working: Bool, width: CGFloat) {
-        self.row = row; self.item = item; self.working = working
-        super.init(width: width, height: 30)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    private var markRect: CGRect { CGRect(x: 58, y: bounds.midY - 7, width: 14, height: 14) }
-    private var trashRect: CGRect { CGRect(x: bounds.maxX - 28, y: bounds.midY - 9, width: 20, height: 18) }
+    // MARK: 하는 일
 
-    override func draw(_ dirtyRect: NSRect) {
-        if working || hover {
-            (working ? Ink.raised : Ink.faint).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
+    func finish(_ i: TaskItem) {
+        guard !checked.contains(i.id) else { return }
+        checked.insert(i.id); needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
+            TaskStore.shared.complete(i)
+            self?.checked.remove(i.id); self?.needsDisplay = true
         }
-        let tm = Ink.text(row.time, 12, Ink.muted, mono: true)
-        tm.draw(in: CGRect(x: 8, y: bounds.midY - 8, width: 46, height: 16))
-        let m = markRect
-        if row.kind == .event {
-            Ink.event.setFill(); NSBezierPath(ovalIn: m).fill()
-        } else if checked {
-            Ink.main.setFill(); NSBezierPath(roundedRect: m, xRadius: 4, yRadius: 4).fill()
-            let tick = NSBezierPath()
-            tick.move(to: CGPoint(x: m.minX + 3.5, y: m.midY)); tick.line(to: CGPoint(x: m.minX + 6, y: m.minY + 4)); tick.line(to: CGPoint(x: m.maxX - 3, y: m.maxY - 3.5))
-            tick.lineWidth = 1.8; tick.lineCapStyle = .round
-            (Theme.current == .dark ? NSColor.black : .white).setStroke(); tick.stroke()
-        } else {
-            let p = NSBezierPath(roundedRect: m.insetBy(dx: 0.75, dy: 0.75), xRadius: 4, yRadius: 4)
-            p.lineWidth = 1.5; Ink.main.withAlphaComponent(0.4).setStroke(); p.stroke()
-        }
-        let rightText = hover && canEdit ? "" : row.note
-        let note = Ink.text(rightText, 11, Ink.muted), ns = note.size()
-        let rightEdge = bounds.maxX - 10 - (hover && canEdit ? 24 : ns.width + (ns.width > 0 ? 8 : 0))
-        var x: CGFloat = 86
-        let catW: CGFloat = row.category.isEmpty ? 0 : Ink.text(row.category, 10, Ink.muted).size().width + 12 + 6
-        let title = Ink.text(row.title, 13, Ink.main.withAlphaComponent(checked ? 0.4 : 1))
-        let tw = min(title.size().width, rightEdge - x - catW)
-        title.draw(in: CGRect(x: x, y: bounds.midY - 9, width: max(0, tw), height: 18))
-        x += tw + 6
-        if !row.category.isEmpty {
-            let c = Ink.text(row.category, 10, Ink.muted), cs = c.size()
-            let r = CGRect(x: x, y: bounds.midY - 8, width: cs.width + 12, height: 16)
-            Ink.faint.setFill(); NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
-            c.draw(at: CGPoint(x: r.minX + 6, y: r.midY - cs.height / 2))
-        }
-        if hover && canEdit {
-            if let img = NSImage(systemSymbolName: "trash", accessibilityDescription: "지우기")?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [onTrash ? .systemRed : Ink.muted]))) {
-                let s = img.size
-                img.draw(in: CGRect(x: trashRect.midX - s.width / 2, y: trashRect.midY - s.height / 2, width: s.width, height: s.height))
-            }
-        } else {
-            note.draw(at: CGPoint(x: bounds.maxX - 10 - ns.width, y: bounds.midY - ns.height / 2))
-        }
+    }
+    func edit(_ i: TaskItem, _ r: CGRect) {
+        guard TaskSample.shared != nil || i.ref?.calendar.allowsContentModifications == true else { NSSound.beep(); DoneToast.show(text: "이 항목은 고칠 수 없어요."); return }
+        guard let w = window else { return }
+        TaskEditor.shared.edit(i, near: w.convertToScreen(convert(r, to: nil)), of: w, below: self is AllView)
     }
 
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
-    }
-    override func mouseEntered(with event: NSEvent) { hover = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hover = false; onTrash = false; needsDisplay = true }
-    override func mouseMoved(with event: NSEvent) {
-        let t = trashRect.contains(convert(event.locationInWindow, from: nil))
-        if t != onTrash { onTrash = t; needsDisplay = true }
-    }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(p) else { return }
-        if hover, canEdit, trashRect.contains(p) { TaskStore.shared.deleteLater(item); return }
-        if row.kind == .task, p.x < markRect.maxX + 8, p.x > markRect.minX - 10 {
-            guard !checked else { return }
-            checked = true; needsDisplay = true
-            let item = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { TaskStore.shared.complete(item) }
-            return
-        }
-        if row.kind == .event {
-            guard canEdit else { NSSound.beep(); return }
-            TaskEditor.shared.edit(item, from: self)
-        }
-    }
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard row.kind == .task, canEdit else { return nil }
-        let m = NSMenu()
-        let item = item
-        m.addItem(ClosureMenuItem(working ? "작업 중 내려놓기" : "작업 중으로 꺼내기") {
-            if let e = TaskStore.shared.setWorking(item, !item.working) { DoneToast.show(text: e) }
-        })
-        m.addItem(ClosureMenuItem("지우기") { TaskStore.shared.deleteLater(item) })
+        let p = convert(event.locationInWindow, from: nil)
+        guard let i = rows.last(where: { $0.rect.contains(p) })?.item, !i.isEvent, i.ref?.calendar.allowsContentModifications == true else { return nil }
+        let m = NSMenu(), store = TaskStore.shared
+        m.addItem(ClosureMenuItem("끝내기") { [weak self] in self?.finish(i) })
+        if i.date == nil { m.addItem(ClosureMenuItem("오늘 하기") { store.setToday(i) }) }
+        else if canClear(i) { m.addItem(ClosureMenuItem("오늘에서 빼기") { store.clearToday(i) }) }
+        m.addItem(.separator())
+        for v in TaskPriority.allCases {
+            let e = ClosureMenuItem("우선순위 " + v.title) { store.edit(i, say: "우선순위를 \(TaskDrop.ro(v.title)) 바꿨어요") { $0.priority = v.ek } }
+            e.state = i.priority == v ? .on : .off
+            m.addItem(e)
+        }
+        m.addItem(.separator())
+        m.addItem(ClosureMenuItem("지우기") { store.deleteLater(i) })
         return m
     }
-    override func resetCursorRects() { if row.kind == .task { addCursorRect(markRect.insetBy(dx: -8, dy: -6), cursor: .pointingHand) } }
-}
+    var rows: [(rect: CGRect, item: TaskItem)] = []
 
-/// 새 할 일 한 줄: 네모 + 제목 + 추천 카테고리 칩(검정, 누르면 그 목록으로) + "다른 목록 ▾"
-private final class TriageRow: Piece {
-    let item: TaskItem, recommended: EKCalendar?, all: [EKCalendar]
-    private var pickRect = CGRect.null, moreRect = CGRect.null
-    init(item: TaskItem, recommended: EKCalendar?, all: [EKCalendar], width: CGFloat) {
-        self.item = item; self.recommended = recommended; self.all = all
-        super.init(width: width, height: 30)
+    /// '오늘에서 빼기'를 보일 수 있는지
+    func canClear(_ i: TaskItem) -> Bool {
+        guard !i.isEvent, let d = i.date, d < Calendar.current.startOfDay(for: data.now).addingTimeInterval(86400) else { return false }
+        return TodayTasks.clearBlock(hasTime: i.hasTime, repeats: TaskStore.shared.repeats(i)) == nil
     }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        Ink.raised.setFill(); NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
-        let m = CGRect(x: 58, y: bounds.midY - 7, width: 14, height: 14)
-        let p = NSBezierPath(roundedRect: m.insetBy(dx: 0.75, dy: 0.75), xRadius: 4, yRadius: 4)
-        p.lineWidth = 1.5; Ink.main.withAlphaComponent(0.4).setStroke(); p.stroke()
-        var x = bounds.maxX - 8
-        let more = Ink.text("다른 목록 ▾", 11, Ink.muted), ms = more.size()
-        moreRect = CGRect(x: x - ms.width - 14, y: bounds.midY - 9, width: ms.width + 14, height: 18)
-        Ink.faint.setFill(); NSBezierPath(roundedRect: moreRect, xRadius: 9, yRadius: 9).fill()
-        more.draw(at: CGPoint(x: moreRect.minX + 7, y: moreRect.midY - ms.height / 2))
-        x = moreRect.minX - 6
-        if let r = recommended {
-            let fg: NSColor = Theme.current == .dark ? .black : .white
-            let s = Ink.text(r.title, 11, fg, .bold), sz = s.size()
-            pickRect = CGRect(x: x - sz.width - 14, y: bounds.midY - 9, width: sz.width + 14, height: 18)
-            Ink.main.setFill(); NSBezierPath(roundedRect: pickRect, xRadius: 9, yRadius: 9).fill()
-            s.draw(at: CGPoint(x: pickRect.minX + 7, y: pickRect.midY - sz.height / 2))
-            x = pickRect.minX - 8
-        }
-        Ink.text(item.title, 13, Ink.main).draw(in: CGRect(x: 86, y: bounds.midY - 9, width: max(0, x - 86), height: 18))
-    }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        if pickRect.contains(p), let r = recommended { move(r); return }
-        if moreRect.contains(p) {
-            let m = NSMenu()
-            for c in all { m.addItem(ClosureMenuItem(c.title) { [weak self] in self?.move(c) }) }
-            m.popUp(positioning: nil, at: CGPoint(x: moreRect.minX, y: moreRect.minY), in: self)
-            return
-        }
-        if p.x > 48, p.x < 80 { TaskStore.shared.complete(item) }
-    }
-    private func move(_ c: EKCalendar) { if let e = TaskStore.shared.move(item, to: c) { DoneToast.show(text: e) } }
-}
 
-/// 흐린 한 줄 + (있으면) 오른쪽 검은 단추. 빈 상태 "어제 못 끝낸 일 N개 · 가져오기"
-private final class ActionLine: Piece {
-    let text: String, button: String?, action: () -> Void
-    private var buttonRect = CGRect.null
-    init(text: String, button: String?, width: CGFloat, action: @escaping () -> Void) {
-        self.text = text; self.button = button; self.action = action
-        super.init(width: width, height: 34)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        var right = bounds.maxX - 8
-        if let button {
-            let fg: NSColor = Theme.current == .dark ? .black : .white
-            let s = Ink.text(button, 12, fg, .semibold), sz = s.size()
-            buttonRect = CGRect(x: right - sz.width - 20, y: bounds.midY - 12, width: sz.width + 20, height: 24)
-            Ink.main.setFill(); NSBezierPath(roundedRect: buttonRect, xRadius: 8, yRadius: 8).fill()
-            s.draw(at: CGPoint(x: buttonRect.minX + 10, y: buttonRect.midY - sz.height / 2))
-            right = buttonRect.minX - 8
-        }
-        Ink.text(text, 13, Ink.muted).draw(in: CGRect(x: 8, y: bounds.midY - 9, width: right - 8, height: 18))
-    }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseUp(with event: NSEvent) { if buttonRect.contains(convert(event.locationInWindow, from: nil)) { action() } }
-    override func resetCursorRects() { if !buttonRect.isNull { addCursorRect(buttonRect, cursor: .pointingHand) } }
-}
+    // MARK: 조각
 
-/// 다 끝냄(82): 캐릭터 + "오늘 할 일을 다 끝냈어요" + 한 줄
-private final class DoneBanner: Piece {
-    let image: NSImage?, title: String, sub: String
-    init(image: NSImage?, title: String, sub: String, width: CGFloat) {
-        self.image = image; self.title = title; self.sub = sub
-        super.init(width: width, height: 64)
+    func check(_ i: TaskItem, _ r: CGRect, big: Bool = false) {
+        checkbox(r, on: checked.contains(i.id), border: big ? Style.onAccent : Style.ctl, fill: big ? Style.onAccent : Style.ink, tick: big ? Style.accent : Style.win, "\(i.title) 끝내기") { [weak self] in self?.finish(i) }
     }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        NSGraphicsContext.current?.imageInterpolation = .none   // 픽셀 그림은 뭉개지 않게
-        image?.draw(in: CGRect(x: 14, y: 4, width: 56, height: 56))
-        Ink.text(title, 14, Ink.main, .bold).draw(at: CGPoint(x: 86, y: 33))
-        Ink.text(sub, 12, Ink.muted).draw(at: CGPoint(x: 86, y: 14))
+    func isChecked(_ i: TaskItem) -> Bool { checked.contains(i.id) }
+    static func catWidth(_ c: BoardCategory) -> CGFloat { 12 + ceil(text(c.name, 12, .black).size().width) }
+    @discardableResult
+    func category(_ c: BoardCategory, x: CGFloat, mid: CGFloat, max: CGFloat = .infinity, ink: NSColor? = nil) -> CGFloat {
+        (ink ?? c.color).setFill(); NSBezierPath(ovalIn: CGRect(x: x, y: mid - 3.5, width: 7, height: 7)).fill()
+        return 12 + line(Self.text(c.name, 12, ink ?? Style.ink2), x: x + 12, mid: mid, max: max - 12)
     }
-}
 
-/// 권한 없음·꺼짐(83): 제목 + 설명 + 단추들(첫 단추 검정)
-private final class NoticeBox: NSView {
-    init(title: String, body: String, buttons: [(String, Bool, () -> Void)]) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.backgroundColor = Ink.raised.cgColor
-        let t = NSTextField(labelWithAttributedString: Ink.text(title, 13, Ink.main, .bold))
-        let b = NSTextField(wrappingLabelWithString: body); b.font = .systemFont(ofSize: 12); b.textColor = Ink.muted
-        let row = NSStackView(views: buttons.map { name, primary, run in
-            let btn = ClosureButton(name) { run() }
-            btn.bezelStyle = .rounded
-            if primary { btn.keyEquivalent = "\r" }
-            return btn
+    /// 안내 상자(권한 없음·카테고리 없음)의 높이와 그리기
+    typealias Block = (height: CGFloat, draw: (CGRect) -> Void)
+    func box(_ title: String, _ body: String, _ buttons: [(String, () -> Void)], width: CGFloat) -> Block {
+        let b = Self.text(body, 13, Style.ink2, wrap: true), h = Self.height(b, width - 36)
+        return (18 + 20 + 4 + h + 12 + 28 + 18, { [weak self] r in
+            guard let self else { return }
+            self.fill(r, 12, Style.group)
+            if Style.moreContrast { self.stroke(r, 12, Style.line) }
+            self.line(Self.text(title, 15, Style.ink, .semibold), x: r.minX + 18, mid: r.minY + 28)
+            b.draw(with: CGRect(x: r.minX + 18, y: r.minY + 42, width: r.width - 36, height: h), options: [.usesLineFragmentOrigin, .usesFontLeading])
+            var x = r.minX + 18
+            for (k, e) in buttons.enumerated() { x = self.button(e.0, x: x, mid: r.maxY - 32, k == 0 ? .go : .plain, e.1).maxX + 8 }
         })
-        row.spacing = 8
-        let s = NSStackView(views: [t, b, row])
-        s.orientation = .vertical; s.alignment = .leading; s.spacing = 6
-        s.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        s.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(s)
-        NSLayoutConstraint.activate([
-            s.leadingAnchor.constraint(equalTo: leadingAnchor), s.trailingAnchor.constraint(equalTo: trailingAnchor),
-            s.topAnchor.constraint(equalTo: topAnchor), s.bottomAnchor.constraint(equalTo: bottomAnchor),
-            widthAnchor.constraint(equalToConstant: TodayCard.inner),
-        ])
     }
-    required init?(coder: NSCoder) { fatalError() }
+    func accessBox(width: CGFloat) -> Block? {
+        switch data.access {
+        case .ok: return nil
+        case .off: return box("할 일이 꺼져 있어요", "설정에서 켜면 Mac의 미리 알림에 적은 할 일을 바로 보여 줘요.", [("설정 열기", { [weak self] in self?.onOpenSettings() })], width: width)
+        case .notAsked, .denied:
+            let ask: (String, () -> Void) = data.access == .notAsked ? ("권한 허용", { TaskStore.shared.setEnabled(.reminder, true) { MainWindow.shared.reload() } }) : ("시스템 설정 열기", { TaskStore.openPermission(.reminder) })
+            return box("미리 알림을 읽을 수 없어요", "Tasky의 할 일은 Mac의 미리 알림 앱에 저장돼요. 권한을 켜면 바로 보여요.", [ask, ("다시 확인", { TaskStore.shared.start(); MainWindow.shared.reload() })], width: width)
+        }
+    }
+    /// 추천 하나 + [오늘 하기]
+    func suggestion(width: CGFloat) -> Block {
+        guard let i = data.today.suggestion else {
+            return (30, { [weak self] r in self?.line(Self.text("쌓아 둔 일도 없어요. 떠오르는 일을 적어 보세요", 13, Style.ink2), x: r.minX + 8, mid: r.midY, max: r.width - 16) })
+        }
+        let bw = Self.buttonWidth("오늘 하기", small: false)
+        let t = Self.text(i.title, 15, Style.ink, .semibold, wrap: true), h = Self.height(t, width - 28 - 12 - bw)
+        return (12 + 16 + 1 + h + 2 + 17 + 12, { [weak self] r in
+            guard let self else { return }
+            self.fill(r, 13, Style.group); self.stroke(r, 13, Style.accentText, 1.5, dash: true)
+            self.line(Self.text("쌓아 둔 일에서 추천해요", 12, Style.ink2), x: r.minX + 14, mid: r.minY + 20)
+            t.draw(with: CGRect(x: r.minX + 14, y: r.minY + 29, width: r.width - 40 - bw, height: h), options: [.usesLineFragmentOrigin, .usesFontLeading])
+            var x = r.minX + 14
+            if let c = self.data.cat(i) { x += self.category(c, x: x, mid: r.maxY - 20) + 14 }
+            self.line(Self.text(i.priority.title, 12, Style.ink2), x: x, mid: r.maxY - 20)
+            self.button("오늘 하기", x: r.maxX - 14, mid: r.midY, right: true, .go) { TaskStore.shared.setToday(i) }
+        })
+    }
+
+    // MARK: 끌기
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        window?.makeFirstResponder(nil)
+        let p = convert(event.locationInWindow, from: nil)
+        press = grabs.last { $0.rect.contains(p) }.map { ($0.item, p) }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let s = press else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if dragAt == nil, hypot(p.x - s.at.x, p.y - s.at.y) < 4 { return }
+        if dragAt == nil { TaskEditor.shared.close() }
+        dragAt = p
+        autoscroll(with: event)
+        needsDisplay = true
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { press = nil; dragAt = nil; needsDisplay = true }
+        guard let i = dragging else { super.mouseUp(with: event); return }
+        let p = convert(event.locationInWindow, from: nil)
+        guard let z = zones.last(where: { $0.rect.contains(p) }) else { return }
+        let d = Self.drop(z, i, at: p)
+        let cats = data.cats
+        switch TaskDrop.plan(i, to: z.target, at: d.index, in: z.all.filter { $0.id != i.id }, repeats: TaskStore.shared.repeats(i), name: { id in cats.first { $0.id == id }?.name ?? "" }, filter: z.filter, now: data.now) {
+        case .refuse(let why): DoneToast.show(text: why)
+        case .apply(let plan): TaskStore.shared.apply(plan, to: i, target: z.target)
+        }
+    }
+    /// 놓을 자리: 보이는 줄 사이의 자리(v)와, 움직인 것을 뺀 전체 줄에서의 자리(index)
+    static func drop(_ z: Zone, _ moving: TaskItem, at p: CGPoint) -> (v: Int, index: Int) {
+        let v = z.cells.firstIndex { z.sideways ? p.x < $0.rect.midX : p.y < $0.rect.midY } ?? z.cells.count
+        let all = z.all.filter { $0.id != moving.id }
+        if let next = z.cells[v...].first(where: { $0.item.id != moving.id }) { return (v, all.firstIndex { $0.id == next.item.id } ?? all.count) }
+        if let last = z.cells.last(where: { $0.item.id != moving.id }) { return (v, (all.firstIndex { $0.id == last.item.id } ?? all.count - 1) + 1) }
+        return (v, all.count)
+    }
+    private func paintDrag() {
+        guard let i = dragging, let p = dragAt else { return }
+        if let z = zones.last(where: { $0.rect.contains(p) }) {
+            let v = Self.drop(z, i, at: p).v
+            Style.ring.setFill()
+            if let c = v < z.cells.count ? z.cells[v].rect : z.cells.last?.rect {
+                let end = v == z.cells.count
+                (z.sideways ? CGRect(x: (end ? c.maxX + 4 : c.minX - 6), y: c.minY, width: 2, height: c.height) : CGRect(x: c.minX, y: (end ? c.maxY : c.minY) - 1, width: c.width, height: 2)).fill()
+            } else { stroke(z.rect, 12, Style.ring, 2, dash: true) }
+        }
+        let t = Self.text(i.title, 13, Style.ink, .medium), w = min(240, ceil(t.size().width) + 24)
+        let g = CGRect(x: p.x - 20, y: p.y - 16, width: w, height: 32)
+        fill(g, 9, Style.group); stroke(g, 9, Style.ctl)
+        line(t, x: g.minX + 12, mid: g.midY, max: w - 24)
+    }
 }
 
-/// 입력 한 칸(여러 줄): 줄마다 할 일 하나. 줄 끝에 분류 칩(Tab = 지금 줄 할 일 ↔ 일정), ⌘↩ 넣기
+// MARK: - 투데이뷰
+
+final class TodayView: TaskCanvas {
+    var typing: () -> Bool = { false }
+    var mascot: NSImage?
+    private var showOld = false, showNew = false
+    private var built: (width: CGFloat, typing: Bool, blocks: [Block])?
+
+    override func rebuild() { built = nil; super.rebuild() }
+    override func contentHeight(width: CGFloat) -> CGFloat { blocks(width).reduce(2) { $0 + $1.height } }
+
+    private func blocks(_ width: CGFloat) -> [Block] {
+        if let b = built, b.width == width, b.typing == typing() { return b.blocks }
+        let b = make(width - 32)
+        built = (width, typing(), b)
+        return b
+    }
+    override func paint() {
+        rows = []
+        var y: CGFloat = 2
+        for b in blocks(bounds.width) { b.draw(CGRect(x: 16, y: y, width: bounds.width - 32, height: b.height)); y += b.height }
+    }
+
+    private func make(_ w: CGFloat) -> [Block] {
+        var out: [Block] = []
+        let d = data, t = d.today, todos = t.todos
+        out.append((4 + 23 + 12, { [weak self] r in self?.head(r) }))
+        if let b = accessBox(width: w) { out.append((6, { _ in })); out.append(b); out.append((14, { _ in })); laterRows(&out); return out }
+        if d.moved > 0 {
+            out.append((74, { [weak self] r in
+                guard let self else { return }
+                self.fill(r, 13, Style.group); self.stroke(r, 13, Style.line)
+                self.line(Self.text("작업 중이던 \(d.moved)개를 오늘 할 일로 옮겼어요", 13, Style.ink, .semibold), x: r.minX + 14, mid: r.minY + 20, max: r.width - 90)
+                self.line(Self.text("맨 위부터 하나씩 끝내면 돼요.", 12, Style.ink2), x: r.minX + 14, mid: r.minY + 38)
+                self.line(Self.text("못 끝낸 일은 내일도 남아 있어요.", 12, Style.ink2), x: r.minX + 14, mid: r.minY + 54)
+                self.button("확인", x: r.maxX - 14, mid: r.midY, right: true, small: true) { TaskStore.shared.clearMoved() }
+            }))
+            out.append((14, { _ in }))
+        }
+        if d.loading { out.append((26, { [weak self] r in self?.line(Self.text("미리 알림에서 불러오는 중… 지난 내용을 먼저 보여 줘요", 12, Style.ink2), x: r.minX + 8, mid: r.minY + 8) })) }
+        let start = out.count
+        if showNew, !d.newItems.isEmpty {
+            out.append(section("아이폰이나 Siri로 적은 일", "어디에 넣을까요?", first: true))
+            for i in d.newItems.prefix(6) { out.append((34, { [weak self] r in self?.newRow(i, r) })) }
+        }
+        let key = Dictionary(uniqueKeysWithValues: todos.prefix(8).enumerated().map { ($1.id, "⌘\($0 + 1)") })
+        if !todos.isEmpty {
+            out.append(section("오늘 할 일 \(todos.count)개", "⌘1\(todos.count > 1 ? "~\(min(8, todos.count))" : "")로 끝내기", first: out.count == start))
+            let from = out.count
+            var last: TaskPriority?
+            for (k, i) in t.list.enumerated() {
+                if k == 0 { out.append(big(i, key[i.id] ?? "", w)) }
+                else { out.append(row(i, gut: k == 1 || last != i.priority ? i.priority.title : "", key[i.id] ?? "", drag: true)) }
+                last = i.priority
+            }
+            if !t.list.isEmpty {   // 끌어 놓을 칸: 이 줄들이 차지한 곳
+                let h = out[from...].reduce(0) { $0 + $1.height }
+                let cells = out[from...].map(\.height)
+                out.insert((0, { [weak self] r in
+                    var y = r.minY
+                    let rects = cells.map { c -> CGRect in defer { y += c }; return CGRect(x: r.minX, y: y, width: r.width, height: c) }
+                    self?.zones.append(Zone(rect: CGRect(x: r.minX, y: r.minY, width: r.width, height: h), target: .today, sideways: false, cells: Array(zip(rects, t.list)).map { ($0, $1) }, all: t.list, filter: nil))
+                }), at: from)
+            }
+        } else if d.loading == false {
+            if d.done > 0 { out.append((14 + 96 + 6 + 22 + 10, { [weak self] r in self?.yay(r) })) }
+            else { out.append((36, { [weak self] r in self?.line(Self.text("오늘 할 일이 없어요", 15, Style.ink, .semibold), x: r.minX + 8, mid: r.minY + 19) })) }
+            let s = suggestion(width: w)
+            out.append((6 + s.height + 4, { r in s.draw(CGRect(x: r.minX, y: r.minY + 6, width: r.width, height: s.height)) }))
+        }
+        if !typing() {
+            if !t.timed.isEmpty {
+                if !t.list.isEmpty || todos.isEmpty { out.append(section("시간이 정해진 일", "")) }
+                var shown = false
+                let f = DateFormatter(); f.dateFormat = "H:mm"
+                let nowLine: Block = (20, { [weak self] r in
+                    guard let self else { return }
+                    let x = r.minX + 8 + self.line(Self.text("지금 \(f.string(from: d.now))", 12, Style.now, .semibold), x: r.minX + 8, mid: r.midY) + 8
+                    Style.now.setFill(); CGRect(x: x, y: r.midY - 0.75, width: r.maxX - 8 - x, height: 1.5).fill()
+                })
+                for i in t.timed {
+                    if !shown, i.hasTime, i.date! > d.now { shown = true; out.append(nowLine) }
+                    out.append(i.id == todos.first?.id ? big(i, "⌘1", w) : row(i, gut: i.hasTime ? f.string(from: i.date!) : "종일", key[i.id] ?? "", drag: false))
+                }
+                if !shown { out.append(nowLine) }
+            }
+            laterRows(&out)
+            if !t.old.isEmpty {
+                out.append((44, { [weak self] r in self?.fold(CGRect(x: r.minX, y: r.minY + 10, width: r.width, height: 34), t.old.count) }))
+                if showOld { for i in t.old { out.append(row(i, gut: "", "", drag: false)) } }
+            }
+        }
+        out.append((6, { _ in }))
+        guard d.loading else { return out }
+        return out.enumerated().map { k, b in k < start ? b : (b.height, { r in   // 지난 내용은 흐리게
+            let g = NSGraphicsContext.current?.cgContext; g?.saveGState(); g?.setAlpha(0.55); b.draw(r); g?.restoreGState()
+        }) }
+    }
+
+    /// 알림 예약: 시각 · 종 · 이름 · 언제. 커서를 올리면 열기·지우기
+    private func laterRows(_ out: inout [Block]) {
+        guard !data.later.isEmpty else { return }
+        out.append(section("알림 예약 \(data.later.count)개", ""))
+        let cal = Calendar.current, f = DateFormatter(); f.dateFormat = "H:mm"
+        for i in data.later {
+            let days = cal.dateComponents([.day], from: cal.startOfDay(for: data.now), to: cal.startOfDay(for: i.at)).day ?? 0
+            let note = i.shown ? "확인 안 함" : days == 1 ? "내일" : ""
+            out.append((34, { [weak self] r in
+                guard let self else { return }
+                let over = self.hovering(r) && self.dragging == nil, mid = r.midY
+                if over { self.fill(r, 9, Style.hover) }
+                self.line(Self.text(f.string(from: i.at), 12, Style.ink2), x: r.minX + 8, mid: mid, max: 42)
+                if let img = NSImage(systemSymbolName: "bell", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .medium).applying(.init(paletteColors: [Style.ink2]))) {
+                    img.draw(in: CGRect(x: r.minX + 67.5 - img.size.width / 2, y: mid - img.size.height / 2, width: img.size.width, height: img.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+                var right = r.maxX - 8
+                if over {
+                    let b = self.button("지우기", x: right, mid: mid, right: true, .onGroup, small: true, label: "\(i.title) 예약 지우기") { LaterStore.shared.remove(i.id) }
+                    right = self.button(i.kind == .text ? "복사" : "열기", x: b.minX - 4, mid: mid, right: true, .onGroup, small: true, label: "\(i.title) \(i.kind == .text ? "복사" : "열기")") { if !LaterCard.open(i) { LaterCard.lost(i) } }.minX - 9
+                } else { right -= self.line(Self.text(note, 12, i.shown ? Style.accentText : Style.ink2, i.shown ? .semibold : .regular), x: right, mid: mid, right: true) + 9 }
+                self.line(Self.text(i.title, 13, Style.ink), x: r.minX + 85, mid: mid, max: right - r.minX - 85)
+            }))
+        }
+    }
+
+    private func head(_ r: CGRect) {
+        let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR"); f.dateFormat = "M월 d일 EEEE"
+        let mid = r.minY + 4 + 11.5
+        let x = r.minX + line(Self.text(f.string(from: data.now), 17, Style.ink, .bold), x: r.minX, mid: mid)
+        if data.access == .ok, data.done > 0 { line(Self.text("오늘 \(data.done)개 끝냄", 13, Style.ink2), x: x + 10, mid: mid + 1) }
+        if !data.newItems.isEmpty { button("새 할 일 \(data.newItems.count)개", x: r.maxX, mid: mid, right: true, .go, small: true) { [weak self] in self?.showNew.toggle(); self?.refresh() } }
+    }
+    private func refresh() { rebuild(); onResize() }
+
+    private func section(_ l: String, _ s: String, first: Bool = false) -> Block {
+        (first ? 20 : 34, { [weak self] r in
+            guard let self else { return }
+            let mid = r.maxY - 12
+            self.line(Self.text(l, 12, Style.ink2, .semibold), x: r.minX + 8, mid: mid)
+            self.line(Self.text(s, 12, Style.ink2), x: r.maxX - 8, mid: mid, right: true)
+        })
+    }
+
+    /// 맨 위 할 일: 주황 바탕에 크게
+    private func big(_ i: TaskItem, _ key: String, _ w: CGFloat) -> Block {
+        let cal = Calendar.current, n = TodayList.note(i, now: data.now)
+        let f = DateFormatter(); f.dateFormat = "H:mm"
+        let timed = i.hasTime && i.date.map { cal.isDate($0, inSameDayAs: data.now) } == true
+        let sub = (timed ? ["\(f.string(from: i.date!)) \(n.text)", data.cat(i)?.name ?? ""] : [i.priority.title, data.cat(i)?.name ?? "", n.text]).filter { !$0.isEmpty }.joined(separator: " · ")
+        let t = Self.text(i.title, 18, Style.onAccent, .bold, wrap: true), h = Self.height(t, w - 28 - 34 - 44)
+        return (12 + 16 + h + 12 + 6, { [weak self] full in
+            guard let self else { return }
+            let r = CGRect(x: full.minX, y: full.minY, width: full.width, height: full.height - 6)
+            self.fade(i) {
+                self.fill(r, 13, Style.accent)
+                self.hit(r, "\(i.title), 고치기") { [weak self] in self?.edit(i, r) }
+                self.rows.append((r, i))
+                if !timed { self.grabs.append((r, i)) }
+                self.check(i, CGRect(x: r.minX + 14, y: r.midY - 11, width: 22, height: 22), big: true)
+                self.line(Self.text(sub, 12, Style.onAccent), x: r.minX + 48, mid: r.minY + 20, max: r.width - 110)
+                t.draw(with: CGRect(x: r.minX + 48, y: r.minY + 28, width: w - 28 - 34 - 44, height: h), options: [.usesLineFragmentOrigin, .usesFontLeading])
+                if self.hovering(r), self.dragging == nil { self.actions(i, r.maxX - 14, r.midY, .onAccent) }
+                else { self.line(Self.text(key, 12, Style.onAccent), x: r.maxX - 14, mid: r.midY, right: true) }
+            }
+        })
+    }
+    /// 커서를 올리면 나오는 단추: 오늘에서 빼기 · 지우기
+    private func actions(_ i: TaskItem, _ right: CGFloat, _ mid: CGFloat, _ kind: Kind) {
+        let b = button("지우기", x: right, mid: mid, right: true, kind, small: true, label: "\(i.title) 지우기") { TaskStore.shared.deleteLater(i) }
+        if canClear(i) { button("오늘에서 빼기", x: b.minX - 4, mid: mid, right: true, kind, small: true, label: "\(i.title) 오늘에서 빼기") { TaskStore.shared.clearToday(i) } }
+    }
+    private func fade(_ i: TaskItem, _ body: () -> Void) {
+        let g = NSGraphicsContext.current?.cgContext
+        g?.saveGState(); if dragging?.id == i.id { g?.setAlpha(0.4) }
+        body(); g?.restoreGState()
+    }
+
+    private func row(_ i: TaskItem, gut: String, _ key: String, drag: Bool) -> Block {
+        (34, { [weak self] r in
+            guard let self else { return }
+            self.fade(i) {
+                let over = self.hovering(r) && self.dragging == nil, mid = r.midY
+                if over { self.fill(r, 9, Style.hover) }
+                self.hit(r, "\(gut) \(i.title), 고치기") { [weak self] in self?.edit(i, r) }
+                self.rows.append((r, i))
+                if drag { self.grabs.append((r, i)) }
+                self.line(Self.text(gut, 12, Style.ink2), x: r.minX + 8, mid: mid, max: 42)
+                if i.isEvent { Style.event.setFill(); NSBezierPath(ovalIn: CGRect(x: r.minX + 62, y: mid - 5.5, width: 11, height: 11)).fill() }
+                else { self.check(i, CGRect(x: r.minX + 59, y: mid - 8.5, width: 17, height: 17)) }
+                var right = r.maxX - 8
+                if over, i.ref?.calendar.allowsContentModifications ?? true {
+                    self.actions(i, right, mid, .onGroup)
+                    right -= Self.buttonWidth("지우기", small: true) + (self.canClear(i) ? Self.buttonWidth("오늘에서 빼기", small: true) + 4 : 0) + 9
+                } else {
+                    self.line(Self.text(key, 12, Style.ink2), x: right, mid: mid, right: true)
+                    let n = TodayList.note(i, now: self.data.now)
+                    right -= 24 + 9
+                    let nw = self.line(Self.text(n.text, 12, n.late ? Style.now : n.soon ? Style.accentText : Style.ink2, n.late || n.soon ? .semibold : .regular), x: right, mid: mid, right: true)
+                    right -= nw + (nw > 0 ? 9 : 0)
+                }
+                let c = over ? nil : self.data.cat(i), x = r.minX + 85
+                let room = right - x - (c.map { Self.catWidth($0) + 9 } ?? 0)
+                let w = self.line(Self.text(i.title, 13, self.isChecked(i) ? Style.ink2 : Style.ink, strike: self.isChecked(i)), x: x, mid: mid, max: room)
+                if let c { self.category(c, x: x + w + 9, mid: mid) }
+            }
+        })
+    }
+
+    private func newRow(_ i: TaskItem, _ r: CGRect) {
+        if hovering(r) { fill(r, 9, Style.hover) }
+        var right = r.maxX - 8
+        let more = CGRect(x: right - Self.buttonWidth("다른 곳 ▾", small: true), y: r.midY - 11, width: 0, height: 22)
+        button("다른 곳 ▾", x: right, mid: r.midY, right: true, small: true) { [weak self] in
+            guard let self else { return }
+            let m = NSMenu()
+            for c in self.data.cats { m.addItem(ClosureMenuItem(c.name) { [weak self] in self?.put(i, c) }) }
+            m.popUp(positioning: nil, at: CGPoint(x: more.minX, y: more.maxY), in: self)
+        }
+        right = more.minX - 4
+        if let c = data.stackHome { right = button(c.name, x: right, mid: r.midY, right: true, .go, small: true) { [weak self] in self?.put(i, c) }.minX - 9 }
+        line(Self.text(i.title, 13, Style.ink), x: r.minX + 8, mid: r.midY, max: right - r.minX - 8)
+    }
+    private func put(_ i: TaskItem, _ c: BoardCategory) {
+        guard let list = TaskStore.shared.categories.first(where: { $0.calendarIdentifier == c.id }) else { return }
+        TaskStore.shared.edit(i, say: "\(TaskDrop.ro(c.name)) 옮겼어요") { $0.calendar = list }
+    }
+
+    private func yay(_ r: CGRect) {
+        NSGraphicsContext.current?.imageInterpolation = .none
+        (mascot ?? Resources.bundle?.image(forResource: "bear-happy"))?.draw(in: CGRect(x: r.midX - 48, y: r.minY + 14, width: 96, height: 96), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none.rawValue])
+        let t = Self.text("오늘 할 일을 다 끝냈어요", 16, Style.ink, .bold)
+        line(t, x: r.midX - t.size().width / 2, mid: r.maxY - 21)
+    }
+    private func fold(_ r: CGRect, _ n: Int) {
+        if hovering(r) { fill(r, 9, Style.hover) }
+        let c = CGPoint(x: r.minX + 67, y: r.midY), p = NSBezierPath()
+        if showOld { p.move(to: CGPoint(x: c.x - 4, y: c.y - 2)); p.line(to: CGPoint(x: c.x, y: c.y + 2)); p.line(to: CGPoint(x: c.x + 4, y: c.y - 2)) }
+        else { p.move(to: CGPoint(x: c.x - 2, y: c.y - 4)); p.line(to: CGPoint(x: c.x + 2, y: c.y)); p.line(to: CGPoint(x: c.x - 2, y: c.y + 4)) }
+        p.lineWidth = 1.7; p.lineCapStyle = .round; p.lineJoinStyle = .round; Style.ink2.setStroke(); p.stroke()
+        line(Self.text("오래된 할 일 \(n)개", 13, Style.ink2), x: r.minX + 85, mid: r.midY)
+        hit(r, "오래된 할 일 \(n)개 \(showOld ? "접기" : "보기")") { [weak self] in
+            guard let self else { return }
+            self.showOld.toggle(); self.refresh()
+            if self.showOld { self.scroll(CGPoint(x: 0, y: self.bounds.height)) }   // 펼친 줄이 보이게
+        }
+    }
+}
+
+// MARK: - 입력칸
+
+/// 할 일 적기(여러 줄): 줄마다 하나. 오른쪽에 분류 칩(Tab = 지금 줄의 종류 바꾸기), ⌘↩ 저장
 final class EntryBox: NSView, NSTextViewDelegate {
     let textView = EntryTextView()
-    private var chips: [NSTextField] = []
     var onChange: (_ wasEmpty: Bool) -> Void = { _ in }
     var onSubmit: () -> Void = {}
-    var queueCategory: String?
+    /// 쌓아 둘 때 들어가는 카테고리 이름
+    var stackName: String?
+    /// 저장하지 못한 이유
+    var problem: String? { didSet { needsDisplay = true } }
     /// Tab으로 바꾼 줄(줄 글 → 종류)
     private var overrides: [String: EntryKind] = [:]
-    private var height: NSLayoutConstraint!
-    var placeholder = "" { didSet { needsDisplay = true } }
-    var isEnabled = true { didSet { textView.isEditable = isEnabled; needsDisplay = true } }
+    private var chips: [(text: String, mid: CGFloat)] = []
+    private var chipWidth: CGFloat = 0
+    private var lastEmpty = true
+    var placeholder = "" { didSet { needsDisplay = true; textView.setAccessibilityPlaceholderValue(placeholder) } }
+    var isEnabled = true { didSet { textView.isEditable = isEnabled; textView.isSelectable = isEnabled; needsDisplay = true } }
+    override var isFlipped: Bool { true }
 
     var text: String {
         get { textView.string }
-        set { textView.string = newValue; overrides = overrides.filter { newValue.contains($0.key) }; refresh() }
+        set { textView.string = newValue; overrides = overrides.filter { newValue.contains($0.key) }; measure() }
     }
     var isEmpty: Bool { textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var lines: [String] { textView.string.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-
     func parsed(_ line: String) -> (QuickParse.Result, EntryKind) {
         let (r, k) = TaskQueue.classify(line)
         return (r, overrides[line] ?? k)
     }
 
     init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: TodayCard.inner, height: 44))
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: TodayCard.inner).isActive = true
-        height = heightAnchor.constraint(equalToConstant: 44)
-        height.isActive = true
-        wantsLayer = true
-        layer?.cornerRadius = 14
+        super.init(frame: CGRect(x: 0, y: 0, width: 400, height: 62))
         textView.drawsBackground = false
         textView.isRichText = false
-        textView.font = .systemFont(ofSize: 14)
-        textView.textContainerInset = NSSize(width: 8, height: 12)
-        textView.textContainer?.lineFragmentPadding = 4
+        textView.font = .systemFont(ofSize: 13)
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.allowsUndo = true
+        textView.isVerticallyResizable = false
         textView.delegate = self
         textView.owner = self
-        textView.frame = bounds
-        textView.autoresizingMask = [.width, .height]
+        textView.setAccessibilityLabel("할 일 적기")
+        let p = NSMutableParagraphStyle(); p.minimumLineHeight = 19; p.maximumLineHeight = 19
+        textView.defaultParagraphStyle = p
+        textView.typingAttributes = [.font: NSFont.systemFont(ofSize: 13), .paragraphStyle: p, .foregroundColor: Style.ink]
         addSubview(textView)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func draw(_ dirtyRect: NSRect) {
-        layer?.backgroundColor = (Theme.current == .dark ? NSColor(white: 1, alpha: 0.10) : NSColor(white: 1, alpha: 0.38)).cgColor
-        textView.textColor = Theme.current.ink
-        textView.insertionPointColor = Theme.current.ink
-        if textView.string.isEmpty, !textView.hasMarkedText() {
-            Ink.text(placeholder, 14, Theme.current.ink.withAlphaComponent(isEnabled ? 0.4 : 0.3)).draw(at: CGPoint(x: 12, y: bounds.maxY - 12 - 17))
+    private var box: CGRect { CGRect(x: 16, y: 10, width: bounds.width - 32, height: textView.frame.height + 19) }
+    /// 폭에 맞춰 높이를 다시 잰다(위 여백 10, 아래 14 포함)
+    func fit(width: CGFloat) { setFrameSize(CGSize(width: width, height: frame.height)); measure() }
+
+    private func measure() {
+        lastEmpty = isEmpty
+        let shown = lines.map { l -> String in let (r, k) = parsed(l); return TodayList.chip(r, k, stack: stackName) }
+        chipWidth = shown.map { ceil(Canvas.text($0, 12, .black, .semibold).size().width) }.max() ?? 0
+        let w = bounds.width - 32 - 23 - (chipWidth > 0 ? chipWidth + 8 : 0)
+        guard let lm = textView.layoutManager, let tc = textView.textContainer else { return }
+        tc.widthTracksTextView = false
+        tc.size = CGSize(width: w, height: .greatestFiniteMagnitude)
+        lm.ensureLayout(for: tc)
+        let h = max(19, ceil(lm.usedRect(for: tc).height))
+        textView.frame = CGRect(x: 16 + 11.5, y: 10 + 9.5, width: w, height: h)
+        chips = []
+        let ns = textView.string as NSString
+        var at = 0, k = 0
+        while at < ns.length {
+            let lr = ns.lineRange(for: NSRange(location: at, length: 0))
+            if !ns.substring(with: lr).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, k < shown.count {
+                let g = lm.glyphIndexForCharacter(at: lr.location)
+                chips.append((shown[k], lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).midY)); k += 1
+            }
+            at = NSMaxRange(lr)
         }
+        let foot: CGFloat = (isEmpty ? 0 : 23) + (problem == nil ? 0 : 20)
+        setFrameSize(CGSize(width: bounds.width, height: 10 + h + 19 + foot + 14))
+        needsDisplay = true
     }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let b = box, focused = window?.firstResponder === textView && window?.isKeyWindow == true
+        let p = NSBezierPath(roundedRect: b.insetBy(dx: 0.75, dy: 0.75), xRadius: 11, yRadius: 11)
+        Style.group.setFill(); p.fill()
+        (focused ? Style.ring : Style.ctl).setStroke(); p.lineWidth = 1.5; p.stroke()
+        textView.textColor = Style.ink; textView.insertionPointColor = Style.ink
+        if textView.string.isEmpty, !textView.hasMarkedText() {
+            Canvas.text(placeholder, 13, Style.ink2).draw(with: CGRect(x: textView.frame.minX, y: textView.frame.minY + 1, width: b.maxX - 12 - textView.frame.minX, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+        for c in chips {
+            let t = Canvas.text(c.text, 12, Style.accentText, .semibold), z = t.size()
+            t.draw(at: CGPoint(x: b.maxX - 11.5 - z.width, y: textView.frame.minY + c.mid - z.height / 2))
+        }
+        var y = b.maxY + 7
+        if !isEmpty {
+            Canvas.text("Tab: 할 일·일정 바꾸기", 12, Style.ink2).draw(at: CGPoint(x: 20, y: y))
+            let r = Canvas.text("⌘↩ 저장 · Esc 비우기", 12, Style.ink2)
+            r.draw(at: CGPoint(x: bounds.width - 20 - r.size().width, y: y)); y += 20
+        }
+        if let problem { Canvas.text(problem, 12, Style.now).draw(with: CGRect(x: 20, y: y, width: bounds.width - 40, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]) }
+    }
+    override func mouseDown(with event: NSEvent) { if isEnabled { window?.makeFirstResponder(textView) } }
 
     func textDidChange(_ notification: Notification) {
         let was = lastEmpty
-        refresh()
+        problem = nil
+        measure()
         onChange(was)
     }
-    private var lastEmpty = true
-
-    /// 높이·칩 다시 맞추기
-    func refresh() {
-        lastEmpty = isEmpty
-        needsDisplay = true
-        chips.forEach { $0.removeFromSuperview() }; chips = []
-        guard let lm = textView.layoutManager, let tc = textView.textContainer else { return }
-        lm.ensureLayout(for: tc)
-        let used = lm.usedRect(for: tc)
-        let h = max(44, ceil(used.height) + 24)
-        if height.constant != h { height.constant = h }
-        let ns = textView.string as NSString
-        var start = 0
-        while start <= ns.length {
-            let lr = ns.lineRange(for: NSRange(location: min(start, ns.length), length: 0))
-            let raw = ns.substring(with: lr).trimmingCharacters(in: .newlines)
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if !line.isEmpty {
-                let (r, k) = parsed(line)
-                let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: lr.location, length: (raw as NSString).length), actualCharacterRange: nil)
-                let last = lm.boundingRect(forGlyphRange: NSRange(location: max(glyphs.location, NSMaxRange(glyphs) - 1), length: 1), in: tc)
-                let chip = NSTextField(labelWithAttributedString: Ink.text(TodayList.chip(r, k, queueCategory: queueCategory), 11,
-                                                                           k == .queue ? Theme.current.ink.withAlphaComponent(0.7) : (Theme.current == .dark ? .black : .white), .semibold))
-                chip.wantsLayer = true
-                chip.layer?.cornerRadius = 8
-                chip.layer?.backgroundColor = (k == .queue ? Theme.current.ink.withAlphaComponent(0.12) : Theme.current.ink).cgColor
-                chip.alignment = .center
-                let w = ceil(chip.fittingSize.width) + 14
-                let origin = textView.textContainerOrigin
-                // 텍스트 뷰는 뒤집힌 좌표: 줄 끝 오른쪽, 넘치면 오른쪽 끝
-                let x = min(origin.x + last.maxX + 8, bounds.width - w - 6)
-                let yFlipped = origin.y + last.midY
-                chip.frame = CGRect(x: x, y: bounds.height - yFlipped - 9, width: w, height: 18)
-                addSubview(chip)
-                chips.append(chip)
-            }
-            if NSMaxRange(lr) >= ns.length { break }
-            start = NSMaxRange(lr)
-        }
-    }
-
-    /// Tab = 지금 줄 오늘 ↔ 보드, 할 일 ↔ 일정
-    func toggleCurrentLine() {
+    /// Tab = 지금 줄 오늘 ↔ 쌓아 두기, 할 일 ↔ 일정
+    private func toggleCurrentLine() {
         let ns = textView.string as NSString
         let lr = ns.lineRange(for: NSRange(location: min(textView.selectedRange().location, ns.length), length: 0))
         let line = ns.substring(with: lr).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return }
         let (r, k) = parsed(line)
         overrides[line] = k.toggled(dated: r.date != nil)
-        refresh()
+        measure(); onChange(false)
     }
-
     func textView(_ textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.insertTab(_:)) { toggleCurrentLine(); return true }
         return false
@@ -861,7 +683,9 @@ final class EntryBox: NSView, NSTextViewDelegate {
 final class EntryTextView: NSTextView {
     weak var owner: EntryBox?
     override func keyDown(with event: NSEvent) {
-        if (event.keyCode == 36 || event.keyCode == 76), event.modifierFlags.contains(.command), !hasMarkedText() { owner?.onSubmit(); return }
+        if event.keyCode == 36 || event.keyCode == 76, event.modifierFlags.contains(.command), !hasMarkedText() { owner?.onSubmit(); return }
         super.keyDown(with: event)
     }
+    override func becomeFirstResponder() -> Bool { defer { owner?.needsDisplay = true }; return super.becomeFirstResponder() }
+    override func resignFirstResponder() -> Bool { defer { owner?.needsDisplay = true }; return super.resignFirstResponder() }
 }

@@ -13,8 +13,8 @@ enum SnapAction: String, CaseIterable {
     var title: String {
         switch self {
         case .leftHalf: "왼쪽 반"; case .rightHalf: "오른쪽 반"; case .topHalf: "위쪽 반"; case .bottomHalf: "아래쪽 반"
-        case .maximize: "최대화"; case .center: "가운데"; case .restore: "원래대로"
-        case .topLeft: "왼쪽 위 4분의 1"; case .topRight: "오른쪽 위 4분의 1"; case .bottomLeft: "왼쪽 아래 4분의 1"; case .bottomRight: "오른쪽 아래 4분의 1"
+        case .maximize: "화면 가득"; case .center: "가운데"; case .restore: "원래대로"
+        case .topLeft: "왼쪽 위"; case .topRight: "오른쪽 위"; case .bottomLeft: "왼쪽 아래"; case .bottomRight: "오른쪽 아래"
         case .firstThird: "왼쪽 3분의 1"; case .centerThird: "가운데 3분의 1"; case .lastThird: "오른쪽 3분의 1"
         case .firstTwoThirds: "왼쪽 3분의 2"; case .lastTwoThirds: "오른쪽 3분의 2"
         case .prevDisplay: "이전 모니터로"; case .nextDisplay: "다음 모니터로"
@@ -283,22 +283,20 @@ final class SnapController {
         let w = colW * 2 + 32, h = CGFloat(perCol) * rowH + 54
         let p = FloatingPanel(size: CGSize(width: w, height: h))
         p.ignoresMouseEvents = true
-        p.appearance = NSAppearance(named: .darkAqua)
         let v = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]).visibleFrame
         p.setFrame(CGRect(x: v.midX - w / 2, y: v.midY - h / 2, width: w, height: h), display: false)
-        let root = NSView(frame: CGRect(origin: .zero, size: p.frame.size))
-        root.addSubview(makeGlass(cornerRadius: 18, frame: root.bounds))
-        let title = NSTextField(labelWithString: "창 정리 단축키")
-        title.font = .boldSystemFont(ofSize: 14); title.textColor = .white
+        let root = SolidView(frame: CGRect(origin: .zero, size: p.frame.size), cornerRadius: 16)
+        let title = NSTextField(labelWithString: "창 크기 맞추기 단축키")
+        title.font = .boldSystemFont(ofSize: 14); title.textColor = Style.ink
         title.frame = CGRect(x: 16, y: h - 32, width: w - 32, height: 18)
         root.addSubview(title)
         for (i, r) in rows.enumerated() {
             let x = 16 + CGFloat(i / perCol) * colW, y = h - 56 - CGFloat(i % perCol) * rowH
             let k = NSTextField(labelWithString: r.1)
-            k.font = .monospacedSystemFont(ofSize: 12, weight: .semibold); k.textColor = .white.withAlphaComponent(0.85)
+            k.font = .monospacedSystemFont(ofSize: 12, weight: .semibold); k.textColor = Style.accentText
             k.frame = CGRect(x: x, y: y, width: 74, height: 16)
             let t = NSTextField(labelWithString: r.0)
-            t.font = .systemFont(ofSize: 12); t.textColor = .white
+            t.font = .systemFont(ofSize: 12); t.textColor = Style.ink
             t.frame = CGRect(x: x + 78, y: y, width: colW - 86, height: 16)
             root.addSubview(k); root.addSubview(t)
         }

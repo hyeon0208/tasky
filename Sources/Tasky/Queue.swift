@@ -1,8 +1,7 @@
 import AppKit
 import EventKit
 
-// F34 6단계 작업 큐(task-queue) 데이터: 카테고리·우선순위·작업 중·큐·새 할 일·순서, 입력 분류.
-// 화면(작업 보드·오늘 카드 v3)은 9·10단계. 여기서는 읽기·쓰기와 순수 계산만.
+// 할 일 데이터: 카테고리·우선순위·순서·오늘 할 일·쌓아 둔 일·입력 분류. 여기서는 읽기·쓰기와 순수 계산만.
 
 /// 미리 알림 우선순위 3칸. EKReminder.priority 1~4 높음, 5(와 0 = 없음) 보통, 6~9 낮음
 enum TaskPriority: Int, CaseIterable {
@@ -29,9 +28,7 @@ enum EntryKind: Equatable {
 }
 
 enum TaskQueue {
-    /// 작업 중 최대 개수(디자인 결정, 바꿀 수 없음)
-    static let limit = 8
-    /// 메모 첫 줄 표시(ADR 0001)
+    /// 2.1.0까지 쓰던 메모 첫 줄 표시. 이제 쓰지 않고, 보이면 오늘 할 일로 옮긴다(ADR 0002)
     static let workingMark = "⚑ 작업 중"
     static let defaultCategories = ["일", "개발/프로젝트", "공부", "생활", "아이디어"]
 
@@ -41,25 +38,15 @@ enum TaskQueue {
         notes.map { firstLine($0).trimmingCharacters(in: .whitespaces) == workingMark } ?? false
     }
 
-    /// 표시를 넣거나 뺀 메모. 다른 줄은 그대로 두고, 표시만 있던 메모를 빼면 nil(빈 메모)
-    static func setWorking(_ notes: String?, _ on: Bool) -> String? {
-        let had = isWorking(notes)
-        if on == had { return notes }
-        if on { return (notes ?? "").isEmpty ? workingMark : workingMark + "\n" + notes! }
-        guard let notes, let nl = notes.firstIndex(of: "\n") else { return nil }
+    /// 표시를 뺀 메모. 다른 줄은 그대로 두고, 표시만 있던 메모면 nil(빈 메모)
+    static func clearMark(_ notes: String?) -> String? {
+        guard let notes, isWorking(notes) else { return notes }
+        guard let nl = notes.firstIndex(of: "\n") else { return nil }
         let rest = String(notes[notes.index(after: nl)...])
         return rest.isEmpty ? nil : rest
     }
 
     private static func firstLine(_ s: String) -> Substring { s.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? "" }
-
-    /// 지금 작업 중 수. 저장 뒤 다시 읽기는 조금 늦게 오므로 읽어 둔 값이 아니라 메모를 센다(연달아 꺼내면 한도를 넘겼다)
-    static func workingCount(_ items: [TaskItem]) -> Int {
-        items.filter { i in (i.ref as? EKReminder).map { isWorking($0.notes) } ?? i.working }.count
-    }
-
-    /// 작업 중으로 하나 더 꺼낼 수 있는지
-    static func canStart(working: Int) -> Bool { working < limit }
 
     // MARK: 입력 분류
 
@@ -95,14 +82,6 @@ enum TaskQueue {
         }
     }
 
-    /// 추천: 작업 중이 없는(자리가 빈) 카테고리의 맨 위 큐 항목, 카테고리 순서대로. 다 차 있으면 아무 카테고리나 맨 위
-    static func recommend(columns: [(category: String, items: [TaskItem])], working: [TaskItem]) -> TaskItem? {
-        let busy = Set(working.compactMap(\.listID))
-        let waiting = columns.filter { $0.items.contains { !$0.working } }
-        let pick = waiting.first { !busy.contains($0.category) } ?? waiting.first
-        return pick?.items.first { !$0.working }
-    }
-
     /// 작업 보드 끌어 놓기: 놓은 자리(움직인 항목을 뺀 열에서 i번째 앞)의 우선순위 = 바로 위 항목, 맨 위면 바로 아래, 빈 열이면 그대로
     static func dropPriority(_ list: [TaskItem], at i: Int, keep: TaskPriority) -> TaskPriority {
         if i > 0, i - 1 < list.count { return list[i - 1].priority }
@@ -122,6 +101,119 @@ enum TaskQueue {
             let names = name == "개발/프로젝트" ? [name, "개발", "프로젝트"] : [name]
             return lists.first { l in names.contains { $0 == l.title.trimmingCharacters(in: .whitespaces) } }?.id
         }
+    }
+}
+
+/// 오늘 할 일의 순서와 개수. 투데이뷰·모든 할 일·알약·메뉴 막대·⌘1~8·'남은 할 일' 알림이 모두 이 결과를 읽는다(순수 계산)
+struct TodayTasks {
+    /// 시간 없는 오늘 할 일(지난 날짜의 것 포함): 우선순위 → 끌어 정한 순서 → 카테고리 순서
+    var list: [TaskItem] = []
+    /// 시간이 정해진 일: 오늘 일정과 오늘 마감, 시각순
+    var timed: [TaskItem] = []
+    /// 7일 넘게 지난 할 일. 개수와 ⌘ 숫자에 넣지 않는다
+    var old: [TaskItem] = []
+    /// 오늘 할 일이 없을 때 권할 하나: 날짜 없는 일 가운데 우선순위가 가장 높은 것, 같으면 앞 카테고리 것
+    var suggestion: TaskItem?
+
+    /// 다음 일정(오늘 남은 것, 시작하고 2분까지)
+    func next(now: Date) -> TaskItem? { timed.first { $0.isEvent && $0.hasTime && $0.date! >= now.addingTimeInterval(-120) } }
+    /// 끝낼 수 있는 오늘 할 일 전부, 위에서부터. 시간 없는 일이 없으면 가장 이른 마감이 맨 위가 된다
+    var todos: [TaskItem] { list + timed.filter { !$0.isEvent } }
+    var top: TaskItem? { todos.first }
+    var count: Int { todos.count }
+
+    static let orderKey = "todayOrder"
+    static let oldDays = 7
+
+    /// `queueOrder`: 카테고리마다 끌어 정한 순서(taskOrder.*), 추천에만 쓴다
+    static func make(items: [TaskItem], order: [String], categories: [String], queueOrder: [String: [String]] = [:], now: Date, calendar: Calendar = .current) -> TodayTasks {
+        let start = calendar.startOfDay(for: now), end = calendar.date(byAdding: .day, value: 1, to: start)!
+        let oldest = calendar.date(byAdding: .day, value: -oldDays, to: start)!
+        func rank(_ i: TaskItem) -> Int { i.listID.flatMap(categories.firstIndex) ?? categories.count }
+        func sorted(_ a: [TaskItem], by saved: (TaskItem) -> Int) -> [TaskItem] {
+            a.enumerated().map { (k: [$1.priority.rawValue, saved($1), rank($1), $0], i: $1) }
+                .sorted { $0.k.lexicographicallyPrecedes($1.k) }.map(\.i)
+        }
+        var t = TodayTasks(), list: [TaskItem] = [], undated: [TaskItem] = []
+        for i in items where !i.done {
+            guard let d = i.date else { if !i.isEvent { undated.append(i) }; continue }
+            if d >= end { continue }
+            if i.isEvent || (i.hasTime && d >= start) { t.timed.append(i) } else if d < oldest { t.old.append(i) } else { list.append(i) }
+        }
+        let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        t.list = sorted(list) { place[$0.id] ?? order.count }
+        t.timed.sort { $0.date! != $1.date! ? $0.date! < $1.date! : !$0.hasTime && $1.hasTime }
+        t.old.sort { $0.date! < $1.date! }
+        t.suggestion = sorted(undated) { rank($0) }.first.map { best in
+            let same = undated.filter { $0.priority == best.priority && rank($0) == rank(best) }
+            return TaskQueue.column(same, order: best.listID.flatMap { queueOrder[$0] } ?? []).first ?? best
+        }
+        return t
+    }
+
+    /// 지난 날짜의 꼬리말: '어제부터', 이틀 넘으면 '12/18부터'
+    static func sinceText(_ item: TaskItem, now: Date, calendar: Calendar = .current) -> String? {
+        guard !item.isEvent, let d = item.date, d < calendar.startOfDay(for: now) else { return nil }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: d), to: calendar.startOfDay(for: now)).day ?? 0
+        let c = calendar.dateComponents([.month, .day], from: d)
+        return days == 1 ? "어제부터" : "\(c.month!)/\(c.day!)부터"
+    }
+
+    /// '오늘에서 빼기'를 할 수 없는 까닭(할 수 있으면 nil)
+    static func clearBlock(hasTime: Bool, repeats: Bool) -> String? {
+        hasTime ? "마감 시각이 있는 일이에요. 줄을 눌러 날짜를 바꿔 주세요" : repeats ? "되풀이하는 일이라 날짜를 뺄 수 없어요" : nil
+    }
+}
+
+/// 끌어 놓은 결과(순수 계산). 오늘 할 일의 순서·우선순위, 오늘에 넣고 빼기, 카테고리 옮기기
+enum TaskDrop {
+    enum Target: Equatable { case today, stack(String) }
+    struct Plan: Equatable {
+        /// 참 = 오늘 날짜 넣기, 거짓 = 날짜 빼기, nil = 그대로
+        var today: Bool?
+        var list: String?
+        var priority: TaskPriority?
+        /// 놓은 뒤 그 칸의 순서(ID)
+        var order: [String]
+        var text: String?
+    }
+    enum Result: Equatable { case refuse(String), apply(Plan) }
+
+    /// `rest`: 놓은 칸의 줄(움직인 것은 뺀 것), `at`: 그 안의 자리. `filter`: 우선순위 하나만 보고 있으면 그 값
+    static func plan(_ item: TaskItem, to target: Target, at: Int, in rest: [TaskItem], repeats: Bool = false, name: (String) -> String,
+                     filter: TaskPriority? = nil, now: Date, calendar: Calendar = .current) -> Result {
+        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        let isToday = item.date.map { $0 < end } ?? false
+        var p = Plan(order: TaskQueue.dropOrder(rest.map(\.id), moving: item.id, at: at))
+        let pri = filter ?? TaskQueue.dropPriority(rest, at: at, keep: item.priority)
+        if pri != item.priority { p.priority = pri; p.text = "우선순위를 \(ro(pri.title)) 바꿨어요" }
+        switch target {
+        case .today:
+            if isToday { break }
+            if item.date != nil { return .refuse("날짜가 정해진 일이에요. 줄을 눌러 날짜를 바꿔 주세요") }
+            p.today = true; p.text = "오늘 할 일에 넣었어요"
+        case .stack(let c):
+            if c != item.listID { p.list = c; p.text = "\(ro(name(c))) 옮겼어요" }
+            guard isToday else { break }
+            if let why = TodayTasks.clearBlock(hasTime: item.hasTime, repeats: repeats) { return .refuse(why) }
+            p.today = false; p.text = p.list == nil ? "오늘에서 뺐어요" : "오늘에서 빼고 \(ro(name(c))) 옮겼어요"
+        }
+        return .apply(p)
+    }
+
+    /// '일로', '높음으로'
+    static func ro(_ s: String) -> String {
+        guard let v = s.unicodeScalars.last?.value, (0xAC00...0xD7A3).contains(v) else { return s + "로" }
+        let tail = (v - 0xAC00) % 28
+        return s + (tail == 0 || tail == 8 ? "로" : "으로")
+    }
+}
+
+extension TaskQueue {
+    /// '쌓아 둔 일' 한 칸: 날짜 없는 일과 앞날 날짜가 있는 일
+    static func stack(_ items: [TaskItem], category: String, order: [String], now: Date, calendar: Calendar = .current) -> [TaskItem] {
+        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        return column(items.filter { !$0.isEvent && !$0.done && $0.listID == category && ($0.date ?? end) >= end }, order: order)
     }
 }
 
@@ -182,40 +274,112 @@ extension TaskStore {
         return nil
     }
 
-    var working: [TaskItem] { items.filter(\.working) }
+    // MARK: '작업 중'이던 할 일 옮기기
 
-    /// 작업 중 켜기·끄기. 8개가 차면 켜지 않고 이유를 돌려준다
-    func setWorking(_ item: TaskItem, _ on: Bool) -> String? {
-        guard let r = item.ref as? EKReminder, r.calendar.allowsContentModifications else { return "이 할 일은 고칠 수 없어요." }
-        if on, !item.working, !TaskQueue.canStart(working: TaskQueue.workingCount(items)) { return "작업 중은 \(TaskQueue.limit)개까지예요. 하나를 끝내거나 내려놓아 주세요." }
-        r.notes = TaskQueue.setWorking(r.notes, on)
-        return save(r)
+    /// 옮긴 할 일의 ID. 안내에서 [확인]을 누르면 비운다
+    static let movedKey = "movedTasks"
+    /// 옮기고 안내를 아직 확인하지 않은 수(저장하지 못해 표시가 남은 것은 세지 않는다)
+    var movedCount: Int {
+        let left = Set(items.filter(\.working).map(\.id))
+        return (UserDefaults.standard.stringArray(forKey: Self.movedKey) ?? []).filter { !left.contains($0) }.count
+    }
+    func clearMoved() { UserDefaults.standard.removeObject(forKey: Self.movedKey); reload() }
+
+    /// 미리 알림을 읽을 때마다: 표시가 있는 할 일을 오늘 할 일로 옮긴다. 옮긴 수를 돌려준다
+    func moveWorking(_ list: [EKReminder]) -> Int {
+        let r = Self.moveMarked(list, today: Self.todayComponents, canEdit: { $0.calendar?.allowsContentModifications == true },
+                                note: { ids in
+            var saved = UserDefaults.standard.stringArray(forKey: Self.movedKey) ?? []
+            saved += ids.filter { !saved.contains($0) }
+            UserDefaults.standard.set(saved, forKey: Self.movedKey)
+        }, save: { try store.save($0, commit: true) })
+        // 고칠 수 있는 표시가 하나도 남지 않았을 때만 옛 값을 지운다
+        if !list.contains(where: { !$0.isCompleted && TaskQueue.isWorking($0.notes) && $0.calendar?.allowsContentModifications == true }) { UserDefaults.standard.removeObject(forKey: "workingSince") }
+        return r.moved
+    }
+    /// 먼저 ID를 적고(중간에 앱이 꺼져도 수가 맞게), 날짜와 메모를 한 번에 저장한다. 실패하면 되돌려 두고 다음에 읽을 때 다시 한다
+    static func moveMarked(_ list: [EKReminder], today: DateComponents, canEdit: (EKReminder) -> Bool, note: ([String]) -> Void, save: (EKReminder) throws -> Void) -> (moved: Int, left: Int) {
+        let marked = list.filter { !$0.isCompleted && TaskQueue.isWorking($0.notes) && canEdit($0) }
+        guard !marked.isEmpty else { return (0, 0) }
+        note(marked.map(\.calendarItemIdentifier))
+        var moved = 0
+        for r in marked {
+            let old = (r.dueDateComponents, r.notes)
+            if r.dueDateComponents == nil { r.dueDateComponents = today }
+            r.notes = TaskQueue.clearMark(r.notes)
+            do { try save(r); moved += 1 } catch {
+                NSLog("Tasky 옮기기 실패: \(error)")
+                r.dueDateComponents = old.0; r.notes = old.1
+            }
+        }
+        return (moved, marked.count - moved)
     }
 
-    func setPriority(_ item: TaskItem, _ p: TaskPriority) -> String? {
-        guard let r = item.ref as? EKReminder, r.calendar.allowsContentModifications else { return "이 할 일은 고칠 수 없어요." }
-        r.priority = p.ek
-        return save(r)
+    /// 오늘 할 일(모든 화면이 이것을 읽는다)
+    var today: TodayTasks {
+        let ids = categoryIDs
+        return .make(items: items, order: UserDefaults.standard.stringArray(forKey: TodayTasks.orderKey) ?? [], categories: ids,
+                     queueOrder: Dictionary(uniqueKeysWithValues: ids.map { ($0, order(of: $0)) }), now: Date())
     }
 
-    /// 다른 카테고리(목록)로 옮기기. '새 할 일' 칩으로 고를 때도 쓴다
-    func move(_ item: TaskItem, to list: EKCalendar) -> String? {
-        guard let r = item.ref as? EKReminder, r.calendar.allowsContentModifications, list.allowsContentModifications else { return "옮길 수 없어요." }
-        r.calendar = list
-        return save(r)
+    /// 여러 값을 한 번에 저장한다. 되돌리는 함수도 함께 준다
+    func edit(_ item: TaskItem, _ change: (EKReminder) -> Void) -> (error: String?, undo: () -> Void) {
+        guard let r = item.ref as? EKReminder, r.calendar.allowsContentModifications else { return ("이 할 일은 고칠 수 없어요.", {}) }
+        let old = (r.title, r.dueDateComponents, r.priority, r.calendar, r.alarms)
+        change(r)
+        if let e = save(r) { return (e, {}) }
+        return (nil, { [weak self] in
+            r.title = old.0; r.dueDateComponents = old.1; r.priority = old.2; r.calendar = old.3; r.alarms = old.4
+            if let e = self?.save(r) { DoneToast.show(text: e) }
+        })
+    }
+
+    /// 바꾸고 "‘이름’ …" 안내와 되돌리기를 띄운다. 실패하면 이유를 띄운다
+    @discardableResult
+    func edit(_ item: TaskItem, say text: String?, _ change: (EKReminder) -> Void) -> Bool {
+        let (error, undo) = edit(item, change)
+        if let error { NSSound.beep(); DoneToast.show(text: error); return false }
+        if let text { DoneToast.show(text: "‘\(item.title)’ \(text)", undo: undo) }
+        return true
+    }
+
+    /// 오늘 날짜(시각 없음) 붙이기. 날짜만 고치고 알람은 둔다
+    func setToday(_ item: TaskItem) {
+        edit(item, say: "오늘 할 일에 넣었어요") { $0.dueDateComponents = Self.todayComponents }
+    }
+    private static var todayComponents: DateComponents { Calendar.current.dateComponents([.year, .month, .day], from: Date()) }
+    func repeats(_ item: TaskItem) -> Bool { (item.ref as? EKReminder)?.hasRecurrenceRules ?? false }
+
+    /// 끌어 놓은 대로 저장한다. 되돌리면 순서까지 돌아온다
+    func apply(_ p: TaskDrop.Plan, to item: TaskItem, target: TaskDrop.Target) {
+        let key: String = switch target { case .today: TodayTasks.orderKey; case .stack(let c): Self.orderKey(c) }
+        let before = UserDefaults.standard.stringArray(forKey: key)
+        let list = p.list.flatMap { id in categories.first { $0.calendarIdentifier == id } }
+        if p.list != nil, list?.allowsContentModifications != true { NSSound.beep(); DoneToast.show(text: "이 목록으로는 옮길 수 없어요."); return }
+        UserDefaults.standard.set(p.order, forKey: key)
+        guard p.today != nil || p.priority != nil || list != nil else { reload(); return }
+        let (error, undo) = edit(item) { r in
+            if let on = p.today { r.dueDateComponents = on ? Self.todayComponents : nil }
+            if let v = p.priority { r.priority = v.ek }
+            if let list { r.calendar = list }
+        }
+        if let error { UserDefaults.standard.set(before, forKey: key); reload(); NSSound.beep(); DoneToast.show(text: error); return }
+        DoneToast.show(text: "‘\(item.title)’ \(p.text ?? "옮겼어요")") { UserDefaults.standard.set(before, forKey: key); undo() }
+    }
+
+    /// 새로 쌓아 둘 일이 들어갈 목록: '아이디어', 없으면 첫 카테고리
+    var stackHome: EKCalendar? { let c = categories; return c.first { $0.title == "아이디어" } ?? c.first }
+
+    /// 오늘에서 빼기: 날짜만 지운다. 시각이 있거나 되풀이하는 일은 거절한다
+    func clearToday(_ item: TaskItem) {
+        if let why = TodayTasks.clearBlock(hasTime: item.hasTime, repeats: repeats(item)) { DoneToast.show(text: why); return }
+        edit(item, say: "오늘에서 뺐어요") { $0.dueDateComponents = nil }
     }
 
     /// 열 안 순서(맥에만, 목록마다 ID 배열)
     static func orderKey(_ listID: String) -> String { "taskOrder." + listID }
     func order(of listID: String) -> [String] { UserDefaults.standard.stringArray(forKey: Self.orderKey(listID)) ?? [] }
-    func setOrder(_ ids: [String], of listID: String) { UserDefaults.standard.set(ids, forKey: Self.orderKey(listID)); reloadSoon() }
 
-    /// 작업 보드 열들: 카테고리 순서대로, 열 안은 우선순위·저장한 순서
-    func columns() -> [(category: String, items: [TaskItem])] {
-        let ids = categoryIDs
-        let s = TaskQueue.split(items, categories: ids)
-        return ids.map { ($0, TaskQueue.column(s.queue[$0] ?? [], order: order(of: $0))) }
-    }
     var newItems: [TaskItem] { TaskQueue.split(items, categories: categoryIDs).new }
 
     private func save(_ r: EKReminder) -> String? {

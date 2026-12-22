@@ -26,11 +26,17 @@ if CommandLine.arguments.count > 3, CommandLine.arguments[1] == "--convert" {
 }
 
 RenameMigration.run()   // 옛 이름(Kongpod) 설정·폴더를 처음 한 번 옮긴다
+// 고른 화면 색이 없으면 App()이 값을 쓰기 전에 한 번 정해 저장한다(쓰던 사람 = 어두운, 새 사용자 = 시스템 따라가기)
+if let t = Theme.initial(saved: UserDefaults.standard.string(forKey: Theme.key),
+                         usedBefore: ["pets", "petCounter"].contains { UserDefaults.standard.object(forKey: $0) != nil }) {
+    UserDefaults.standard.set(t.rawValue, forKey: Theme.key)
+}
 HookCleanup.run()       // F34: ~/.claude·~/.codex에 남은 Tasky 훅만 뺀다(백업 후)
 // .app으로 실행할 때만: 로그인 항목이 다른 실행 파일을 가리키면 이 앱으로 고친다(디버그 빌드와 번갈아 바뀌지 않게)
 if Bundle.main.bundlePath.hasSuffix(".app"), LoginItem.isOn { LoginItem.set(true) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)   // Dock 아이콘 없이 메뉴 막대에만
+Theme.start()
 let controller = App()
 _ = Updater.controller   // F29: 자동 업데이트 시작(.app일 때만)
 app.run()

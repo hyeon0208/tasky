@@ -248,7 +248,7 @@ enum Situation: CaseIterable {
     case jobDone, jobWaiting, briefing, rest, walk, friend
 }
 
-enum Motion { case none, breathe, breatheSlow, breatheRest, hop, jumpTwice, sway, squish, pendulum, shake, chew, stretch, wave, walk, turn }
+enum Motion { case none, breathe, breatheSlow, breatheRest, hop, jumpTwice, sway, squish, pendulum, shake, wave, turn }
 
 struct Reaction: Equatable {
     let pose: Pose
@@ -266,14 +266,14 @@ struct Reaction: Equatable {
         case .drag: Reaction(pose: .dangle, motion: .pendulum, effect: nil, seconds: 0)
         case .land: Reaction(pose: .squish, motion: .squish, effect: nil, seconds: 0.4)
         case .toss: Reaction(pose: .surprised, motion: .none, effect: .shock, seconds: 0.8)
-        case .fileNear: Reaction(pose: .mouthopen, motion: .stretch, effect: nil, seconds: 0)
-        case .converting: Reaction(pose: .mouthopen, motion: .chew, effect: nil, seconds: 0)
+        case .fileNear: Reaction(pose: .mouthopen, motion: .none, effect: nil, seconds: 0)
+        case .converting: Reaction(pose: .mouthopen, motion: .none, effect: nil, seconds: 0)
         case .converted: Reaction(pose: .happy, motion: .hop, effect: .sparkle, seconds: 1.2)
         case .jobDone: Reaction(pose: .jump, motion: .jumpTwice, effect: .note, seconds: 1.2)
         case .jobWaiting: Reaction(pose: .handup, motion: .sway, effect: .exclaim, seconds: 2.5)
         case .briefing: Reaction(pose: .handup, motion: .wave, effect: nil, seconds: 1.6)
         case .rest: Reaction(pose: .bowl, motion: .breatheRest, effect: nil, seconds: 0)
-        case .walk: Reaction(pose: .walk1, motion: .walk, effect: nil, seconds: 0)
+        case .walk: Reaction(pose: .walk1, motion: .none, effect: nil, seconds: 0)
         case .friend: Reaction(pose: .happy, motion: .hop, effect: .heart, seconds: 1.5)
         }
     }
