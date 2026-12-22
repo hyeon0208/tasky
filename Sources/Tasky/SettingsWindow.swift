@@ -247,7 +247,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         b.handler = { [weak self, weak b] in
             guard let self, let b else { return }
             self.stopRecording()
-            b.setTitle("키를 누르세요…"); b.picked = true
+            b.setTitle("키를 누르세요…"); b.picked = true; b.setAccessibilityLabel("\(name) 단축키, 새 키를 누르세요")
             let w = max(b.intrinsicContentSize.width + 4, 76); b.frame = CGRect(x: b.frame.maxX - w, y: b.frame.minY, width: w, height: b.frame.height)
             // 걸려 있는 키는 여기까지 오지 않으므로 잠깐 푼다
             HotKey.shared.unregister(); HotKey.shared.remove(id: QuickRun.hotKeyID); SnapController.shared.stop(); Capture.shared.stop()
@@ -262,7 +262,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 return nil
             }
             self.recorder = m.map { ($0, { [weak b] in
-                b?.setTitle(title); b?.picked = false
+                b?.setTitle(title); b?.picked = false; b?.setAccessibilityLabel("\(name) 단축키 바꾸기, 지금 \(title)")
                 HotKey.shared.register(); QuickRun.register(); SnapController.shared.start(); Capture.shared.start()
             }) }
         }
